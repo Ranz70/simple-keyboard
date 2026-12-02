@@ -1,8 +1,12 @@
 package rkr.simplekeyboard.inputmethod.ai;
 
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.Intent;
 import android.graphics.Color;
 import android.inputmethodservice.InputMethodService;
+import android.provider.Settings;
 import android.text.method.ScrollingMovementMethod;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -59,10 +63,11 @@ public class AiStealthController {
         topRow.setGravity(Gravity.CENTER_VERTICAL);
 
         this.promptPreview = new TextView(ctx);
-        this.promptPreview.setHint("Type prompt on keyboard...");
+        this.promptPreview.setHint("Type prompt or tap Scan Soal...");
         this.promptPreview.setTextColor(Color.parseColor("#F8FAFC"));
         this.promptPreview.setHintTextColor(Color.parseColor("#94A3B8"));
         this.promptPreview.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        this.promptPreview.setMaxLines(2);
         LinearLayout.LayoutParams previewParams = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
         );
@@ -86,6 +91,14 @@ public class AiStealthController {
         actionsRow.setOrientation(LinearLayout.HORIZONTAL);
         actionsRow.setPadding(0, dp(ctx, 6), 0, dp(ctx, 4));
 
+        Button scanBtn = makeSmallButton(ctx, "Scan Soal", "#059669");
+        scanBtn.setOnClickListener(v -> scanScreenAndSolve());
+        actionsRow.addView(scanBtn);
+
+        Button pasteBtn = makeSmallButton(ctx, "Paste", "#475569");
+        pasteBtn.setOnClickListener(v -> pasteClipboardToPrompt());
+        actionsRow.addView(pasteBtn);
+
         addActionButton(ctx, actionsRow, "Fix Grammar", "grammar");
         addActionButton(ctx, actionsRow, "Formal", "formal");
         addActionButton(ctx, actionsRow, "Casual", "casual");
@@ -98,7 +111,7 @@ public class AiStealthController {
         this.outputView = new TextView(ctx);
         this.outputView.setTextColor(Color.parseColor("#E2E8F0"));
         this.outputView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        this.outputView.setMaxLines(5);
+        this.outputView.setMaxLines(6);
         this.outputView.setMovementMethod(new ScrollingMovementMethod());
         this.outputView.setPadding(0, dp(ctx, 6), 0, dp(ctx, 6));
         this.outputView.setVisibility(View.GONE);
@@ -198,6 +211,49 @@ public class AiStealthController {
             }
         }
         return false;
+    }
+
+    private void pasteClipboardToPrompt() {
+        ClipboardManager cm = (ClipboardManager) ime.getSystemService(Context.CLIPBOARD_SERVICE);
+        if (cm != null && cm.hasPrimaryClip()) {
+            ClipData clip = cm.getPrimaryClip();
+            if (clip != null && clip.getItemCount() > 0) {
+                CharSequence pasted = clip.getItemAt(0).coerceToText(ime);
+                if (pasted != null && pasted.length() > 0) {
+                    aiPromptBuffer.setLength(0);
+                    aiPromptBuffer.append(pasted.toString().trim());
+                    promptPreview.setText(aiPromptBuffer.toString());
+                    return;
+                }
+            }
+        }
+        outputView.setVisibility(View.VISIBLE);
+        outputView.setText("Clipboard kosong.");
+    }
+
+    private void scanScreenAndSolve() {
+        if (!ScreenReaderService.isConnected()) {
+            outputView.setVisibility(View.VISIBLE);
+            outputView.setText("Aktifkan 'Simple Keyboard Screen Scanner' di Pengaturan > Aksesibilitas HP dulu.");
+            try {
+                Intent intent = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                ime.startActivity(intent);
+            } catch (Exception ignored) {}
+            return;
+        }
+
+        String screenText = ScreenReaderService.captureScreenText();
+        if (screenText.trim().isEmpty()) {
+            outputView.setVisibility(View.VISIBLE);
+            outputView.setText("Tidak ada teks yang terbaca di layar.");
+            return;
+        }
+
+        aiPromptBuffer.setLength(0);
+        aiPromptBuffer.append("Jawab soal berikut beserta penjelasan singkatnya:\n\n").append(screenText);
+        promptPreview.setText("[Teks layar berhasil di-scan]");
+        runAction("ask");
     }
 
     private void runAction(String action) {
