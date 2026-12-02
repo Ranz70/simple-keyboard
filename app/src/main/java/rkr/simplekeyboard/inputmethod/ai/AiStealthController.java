@@ -21,7 +21,7 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 public class AiStealthController {
-    private static final String SECRET_TRIGGER = "..ai";
+    private static final String SECRET_TRIGGER = "..kodder";
 
     private final InputMethodService ime;
     private final GeminiImeClient geminiClient;
@@ -197,8 +197,8 @@ public class AiStealthController {
 
         if (codePoint >= 32) {
             typedTriggerBuffer.append((char) codePoint);
-            if (typedTriggerBuffer.length() > 12) {
-                typedTriggerBuffer.delete(0, typedTriggerBuffer.length() - 12);
+            if (typedTriggerBuffer.length() > 16) {
+                typedTriggerBuffer.delete(0, typedTriggerBuffer.length() - 16);
             }
             if (typedTriggerBuffer.toString().endsWith(SECRET_TRIGGER)) {
                 InputConnection ic = ime.getCurrentInputConnection();
@@ -328,4 +328,5 @@ public class AiStealthController {
                 TypedValue.COMPLEX_UNIT_DIP, value, ctx.getResources().getDisplayMetrics()
         );
     }
-}
+            }
+                                          
