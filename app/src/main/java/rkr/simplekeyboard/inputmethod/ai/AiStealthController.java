@@ -6,6 +6,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
 import android.inputmethodservice.InputMethodService;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
 import android.text.method.ScrollingMovementMethod;
 import android.util.TypedValue;
@@ -30,12 +32,30 @@ public class AiStealthController {
     private final TextView promptPreview;
     private final TextView outputView;
     private final Button insertBtn;
+    private final Button autoToggleBtn;
+    private final Handler autoHandler = new Handler(Looper.getMainLooper());
 
     private final StringBuilder typedTriggerBuffer = new StringBuilder();
     private final StringBuilder aiPromptBuffer = new StringBuilder();
     private final StringBuilder aiOutputBuffer = new StringBuilder();
     private boolean isUnlocked = false;
+    private boolean autoMode = false;
+    private boolean isSolveMode = false;
+    private boolean isRequestRunning = false;
+    private String lastScannedScreenText = "";
     private long lastShiftTapMs = 0L;
+
+    private final Runnable debouncedAutoScan = () -> {
+        if (!isUnlocked || !autoMode || isRequestRunning) return;
+        if (!ScreenReaderService.isConnected()) return;
+
+        String currentText = ScreenReaderService.captureScreenText().trim();
+        if (!currentText.isEmpty() && !currentText.equals(lastScannedScreenText)) {
+            lastScannedScreenText = currentText;
+            prepareSolvePrompt(currentText, "[Auto-Scan soal baru]");
+            runAction("ask");
+        }
+    };
 
     public AiStealthController(InputMethodService ime, View keyboardView, String backendUrl) {
         this.ime = ime;
@@ -74,7 +94,10 @@ public class AiStealthController {
         this.promptPreview.setLayoutParams(previewParams);
 
         Button askBtn = makeSmallButton(ctx, "Send", "#2563EB");
-        askBtn.setOnClickListener(v -> runAction("ask"));
+        askBtn.setOnClickListener(v -> {
+            isSolveMode = false;
+            runAction("ask");
+        });
 
         Button hideBtn = makeSmallButton(ctx, "Hide", "#334155");
         hideBtn.setOnClickListener(v -> hideStealth(true));
@@ -92,8 +115,12 @@ public class AiStealthController {
         actionsRow.setPadding(0, dp(ctx, 6), 0, dp(ctx, 4));
 
         Button scanBtn = makeSmallButton(ctx, "Scan Soal", "#059669");
-        scanBtn.setOnClickListener(v -> scanScreenAndSolve());
+        scanBtn.setOnClickListener(v -> scanScreenAndSolve(false));
         actionsRow.addView(scanBtn);
+
+        this.autoToggleBtn = makeSmallButton(ctx, "Auto: OFF", "#334155");
+        this.autoToggleBtn.setOnClickListener(v -> toggleAutoMode());
+        actionsRow.addView(this.autoToggleBtn);
 
         Button pasteBtn = makeSmallButton(ctx, "Paste", "#475569");
         pasteBtn.setOnClickListener(v -> pasteClipboardToPrompt());
@@ -131,6 +158,26 @@ public class AiStealthController {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
         ));
+
+        ScreenReaderService.setScreenChangeListener(() -> {
+            if (isUnlocked && autoMode) {
+                autoHandler.removeCallbacks(debouncedAutoScan);
+                autoHandler.postDelayed(debouncedAutoScan, 1400);
+            }
+        });
+    }
+
+    private void toggleAutoMode() {
+        autoMode = !autoMode;
+        if (autoMode) {
+            autoToggleBtn.setText("Auto: ON");
+            autoToggleBtn.setBackgroundColor(Color.parseColor("#D97706"));
+            scanScreenAndSolve(false);
+        } else {
+            autoToggleBtn.setText("Auto: OFF");
+            autoToggleBtn.setBackgroundColor(Color.parseColor("#334155"));
+            autoHandler.removeCallbacks(debouncedAutoScan);
+        }
     }
 
     public View getRootView() {
@@ -149,14 +196,23 @@ public class AiStealthController {
         isUnlocked = true;
         drawer.setVisibility(View.VISIBLE);
         rootContainer.requestLayout();
+        if (ScreenReaderService.isConnected()) {
+            scanScreenAndSolve(true);
+        }
     }
 
     public void hideStealth(boolean wipeBuffers) {
         isUnlocked = false;
+        autoMode = false;
+        isSolveMode = false;
+        autoToggleBtn.setText("Auto: OFF");
+        autoToggleBtn.setBackgroundColor(Color.parseColor("#334155"));
+        autoHandler.removeCallbacks(debouncedAutoScan);
         drawer.setVisibility(View.GONE);
         if (wipeBuffers) {
             aiPromptBuffer.setLength(0);
             aiOutputBuffer.setLength(0);
+            lastScannedScreenText = "";
             promptPreview.setText("");
             outputView.setText("");
             outputView.setVisibility(View.GONE);
@@ -185,6 +241,7 @@ public class AiStealthController {
                 promptPreview.setText(aiPromptBuffer.toString());
                 return true;
             } else if (codePoint == 10) { // CODE_ENTER
+                isSolveMode = false;
                 runAction("ask");
                 return true;
             } else if (codePoint >= 32) {
@@ -220,6 +277,7 @@ public class AiStealthController {
             if (clip != null && clip.getItemCount() > 0) {
                 CharSequence pasted = clip.getItemAt(0).coerceToText(ime);
                 if (pasted != null && pasted.length() > 0) {
+                    isSolveMode = false;
                     aiPromptBuffer.setLength(0);
                     aiPromptBuffer.append(pasted.toString().trim());
                     promptPreview.setText(aiPromptBuffer.toString());
@@ -231,8 +289,18 @@ public class AiStealthController {
         outputView.setText("Clipboard kosong.");
     }
 
-    private void scanScreenAndSolve() {
+    private void prepareSolvePrompt(String screenText, String statusLabel) {
+        isSolveMode = true;
+        aiPromptBuffer.setLength(0);
+        aiPromptBuffer.append("Tentukan jawaban yang paling benar dari soal di layar berikut. ")
+                .append("WAJIB tulis HANYA teks persis pilihan jawaban yang benar (atau jawaban singkatnya saja) tanpa penjelasan, tanpa awalan, tanpa tanda kutip:\n\n")
+                .append(screenText);
+        promptPreview.setText(statusLabel);
+    }
+
+    private void scanScreenAndSolve(boolean silentIfEmpty) {
         if (!ScreenReaderService.isConnected()) {
+            if (silentIfEmpty) return;
             outputView.setVisibility(View.VISIBLE);
             outputView.setText("Aktifkan 'Simple Keyboard Screen Scanner' di Pengaturan > Aksesibilitas HP dulu.");
             try {
@@ -243,22 +311,24 @@ public class AiStealthController {
             return;
         }
 
-        String screenText = ScreenReaderService.captureScreenText();
-        if (screenText.trim().isEmpty()) {
-            outputView.setVisibility(View.VISIBLE);
-            outputView.setText("Tidak ada teks yang terbaca di layar.");
+        String screenText = ScreenReaderService.captureScreenText().trim();
+        if (screenText.isEmpty()) {
+            if (!silentIfEmpty) {
+                outputView.setVisibility(View.VISIBLE);
+                outputView.setText("Tidak ada teks yang terbaca di layar.");
+            }
             return;
         }
 
-        aiPromptBuffer.setLength(0);
-        aiPromptBuffer.append("Jawab soal berikut beserta penjelasan singkatnya:\n\n").append(screenText);
-        promptPreview.setText("[Teks layar berhasil di-scan]");
+        lastScannedScreenText = screenText;
+        prepareSolvePrompt(screenText, "[Teks layar berhasil di-scan]");
         runAction("ask");
     }
 
     private void runAction(String action) {
         String editorText = readHostEditorText();
         aiOutputBuffer.setLength(0);
+        isRequestRunning = true;
         outputView.setVisibility(View.VISIBLE);
         outputView.setText("Thinking...");
         insertBtn.setVisibility(View.GONE);
@@ -275,11 +345,21 @@ public class AiStealthController {
 
             @Override
             public void onComplete(String fullText) {
-                insertBtn.setVisibility(fullText.isEmpty() ? View.GONE : View.VISIBLE);
+                isRequestRunning = false;
+                String answer = fullText.trim();
+                insertBtn.setVisibility(answer.isEmpty() ? View.GONE : View.VISIBLE);
+
+                if (isSolveMode && !answer.isEmpty()) {
+                    boolean clickedOrFilled = ScreenReaderService.performAutoAnswer(answer);
+                    if (clickedOrFilled) {
+                        outputView.setText(answer + "\n[Auto-pilih/isi berhasil]");
+                    }
+                }
             }
 
             @Override
             public void onError(String message) {
+                isRequestRunning = false;
                 outputView.setText("Error: " + message);
             }
         });
@@ -302,7 +382,10 @@ public class AiStealthController {
 
     private void addActionButton(Context ctx, LinearLayout parent, String label, String action) {
         Button btn = makeSmallButton(ctx, label, "#1E293B");
-        btn.setOnClickListener(v -> runAction(action));
+        btn.setOnClickListener(v -> {
+            isSolveMode = false;
+            runAction(action);
+        });
         parent.addView(btn);
     }
 
@@ -328,5 +411,5 @@ public class AiStealthController {
                 TypedValue.COMPLEX_UNIT_DIP, value, ctx.getResources().getDisplayMetrics()
         );
     }
-            }
-                                          
+                                    }
+                
