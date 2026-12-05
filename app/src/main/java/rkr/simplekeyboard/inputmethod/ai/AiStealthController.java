@@ -30,8 +30,11 @@ public class AiStealthController {
     private final LinearLayout rootContainer;
     private final LinearLayout drawer;
     private final TextView promptPreview;
+    private final TextView usageStatusView;
     private final TextView outputView;
+    private final LinearLayout bottomActionRow;
     private final Button insertBtn;
+    private final Button reverifyBtn;
     private final Button autoToggleBtn;
     private final Handler autoHandler = new Handler(Looper.getMainLooper());
 
@@ -40,7 +43,6 @@ public class AiStealthController {
     private final StringBuilder aiOutputBuffer = new StringBuilder();
     private boolean isUnlocked = false;
     private boolean autoMode = false;
-    private boolean isSolveMode = false;
     private boolean isRequestRunning = false;
     private String lastScannedScreenText = "";
     private long lastShiftTapMs = 0L;
@@ -52,8 +54,7 @@ public class AiStealthController {
         String currentText = ScreenReaderService.captureScreenText().trim();
         if (!currentText.isEmpty() && !currentText.equals(lastScannedScreenText)) {
             lastScannedScreenText = currentText;
-            prepareSolvePrompt(currentText, "[Auto-Scan soal baru]");
-            runAction("ask");
+            startTwoStepVerifiedSolve(currentText, "[Auto-Scan soal baru]");
         }
     };
 
@@ -94,10 +95,7 @@ public class AiStealthController {
         this.promptPreview.setLayoutParams(previewParams);
 
         Button askBtn = makeSmallButton(ctx, "Send", "#2563EB");
-        askBtn.setOnClickListener(v -> {
-            isSolveMode = false;
-            runAction("ask");
-        });
+        askBtn.setOnClickListener(v -> runNormalAction("ask"));
 
         Button hideBtn = makeSmallButton(ctx, "Hide", "#334155");
         hideBtn.setOnClickListener(v -> hideStealth(true));
@@ -134,21 +132,38 @@ public class AiStealthController {
         scroll.addView(actionsRow);
         this.drawer.addView(scroll);
 
+        // Bar status batas penggunaan & AI aktif
+        this.usageStatusView = new TextView(ctx);
+        this.usageStatusView.setTextColor(Color.parseColor("#38BDF8"));
+        this.usageStatusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        this.usageStatusView.setPadding(0, dp(ctx, 2), 0, dp(ctx, 2));
+        this.usageStatusView.setText(this.geminiClient.getLastUsageStatus());
+        this.drawer.addView(this.usageStatusView);
+
         // Output box
         this.outputView = new TextView(ctx);
         this.outputView.setTextColor(Color.parseColor("#E2E8F0"));
         this.outputView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         this.outputView.setMaxLines(6);
         this.outputView.setMovementMethod(new ScrollingMovementMethod());
-        this.outputView.setPadding(0, dp(ctx, 6), 0, dp(ctx, 6));
+        this.outputView.setPadding(0, dp(ctx, 4), 0, dp(ctx, 6));
         this.outputView.setVisibility(View.GONE);
         this.drawer.addView(this.outputView);
 
-        // Insert button
+        // Bottom action row (Insert to App + Verifikasi Ulang)
+        this.bottomActionRow = new LinearLayout(ctx);
+        this.bottomActionRow.setOrientation(LinearLayout.HORIZONTAL);
+        this.bottomActionRow.setVisibility(View.GONE);
+
         this.insertBtn = makeSmallButton(ctx, "Insert to App", "#2563EB");
-        this.insertBtn.setVisibility(View.GONE);
         this.insertBtn.setOnClickListener(v -> commitAiOutputToHostApp());
-        this.drawer.addView(this.insertBtn);
+
+        this.reverifyBtn = makeSmallButton(ctx, "Verifikasi Ulang", "#D97706");
+        this.reverifyBtn.setOnClickListener(v -> manuallyReverifyAnswer());
+
+        this.bottomActionRow.addView(this.insertBtn);
+        this.bottomActionRow.addView(this.reverifyBtn);
+        this.drawer.addView(this.bottomActionRow);
 
         this.rootContainer.addView(this.drawer, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -165,6 +180,10 @@ public class AiStealthController {
                 autoHandler.postDelayed(debouncedAutoScan, 1400);
             }
         });
+    }
+
+    private void updateUsageBanner() {
+        usageStatusView.setText(geminiClient.getLastUsageStatus());
     }
 
     private void toggleAutoMode() {
@@ -194,6 +213,7 @@ public class AiStealthController {
 
     public void unlock() {
         isUnlocked = true;
+        updateUsageBanner();
         drawer.setVisibility(View.VISIBLE);
         rootContainer.requestLayout();
         if (ScreenReaderService.isConnected()) {
@@ -204,7 +224,6 @@ public class AiStealthController {
     public void hideStealth(boolean wipeBuffers) {
         isUnlocked = false;
         autoMode = false;
-        isSolveMode = false;
         autoToggleBtn.setText("Auto: OFF");
         autoToggleBtn.setBackgroundColor(Color.parseColor("#334155"));
         autoHandler.removeCallbacks(debouncedAutoScan);
@@ -216,7 +235,7 @@ public class AiStealthController {
             promptPreview.setText("");
             outputView.setText("");
             outputView.setVisibility(View.GONE);
-            insertBtn.setVisibility(View.GONE);
+            bottomActionRow.setVisibility(View.GONE);
         }
         rootContainer.requestLayout();
     }
@@ -241,8 +260,7 @@ public class AiStealthController {
                 promptPreview.setText(aiPromptBuffer.toString());
                 return true;
             } else if (codePoint == 10) { // CODE_ENTER
-                isSolveMode = false;
-                runAction("ask");
+                runNormalAction("ask");
                 return true;
             } else if (codePoint >= 32) {
                 aiPromptBuffer.append((char) codePoint);
@@ -277,7 +295,6 @@ public class AiStealthController {
             if (clip != null && clip.getItemCount() > 0) {
                 CharSequence pasted = clip.getItemAt(0).coerceToText(ime);
                 if (pasted != null && pasted.length() > 0) {
-                    isSolveMode = false;
                     aiPromptBuffer.setLength(0);
                     aiPromptBuffer.append(pasted.toString().trim());
                     promptPreview.setText(aiPromptBuffer.toString());
@@ -287,15 +304,6 @@ public class AiStealthController {
         }
         outputView.setVisibility(View.VISIBLE);
         outputView.setText("Clipboard kosong.");
-    }
-
-    private void prepareSolvePrompt(String screenText, String statusLabel) {
-        isSolveMode = true;
-        aiPromptBuffer.setLength(0);
-        aiPromptBuffer.append("Tentukan jawaban yang paling benar dari soal di layar berikut. ")
-                .append("WAJIB tulis HANYA teks persis pilihan jawaban yang benar (atau jawaban singkatnya saja) tanpa penjelasan, tanpa awalan, tanpa tanda kutip:\n\n")
-                .append(screenText);
-        promptPreview.setText(statusLabel);
     }
 
     private void scanScreenAndSolve(boolean silentIfEmpty) {
@@ -321,95 +329,147 @@ public class AiStealthController {
         }
 
         lastScannedScreenText = screenText;
-        prepareSolvePrompt(screenText, "[Teks layar berhasil di-scan]");
-        runAction("ask");
+        startTwoStepVerifiedSolve(screenText, "[Teks layar berhasil di-scan]");
     }
 
-    private void runAction(String action) {
-        String editorText = readHostEditorText();
-        aiOutputBuffer.setLength(0);
+    private void manuallyReverifyAnswer() {
+        if (isRequestRunning) return;
+        String currentAnswer = aiOutputBuffer.toString().trim();
+        if (currentAnswer.isEmpty()) return;
+
+        String contextSource = !lastScannedScreenText.isEmpty()
+                ? lastScannedScreenText
+                : aiPromptBuffer.toString();
+
         isRequestRunning = true;
         outputView.setVisibility(View.VISIBLE);
-        outputView.setText("Thinking...");
-        insertBtn.setVisibility(View.GONE);
+        outputView.setText("[Verifikasi Ulang] Mengecek kembali jawaban...");
+        bottomActionRow.setVisibility(View.GONE);
 
-        geminiClient.streamAction(aiPromptBuffer.toString(), editorText, action, new GeminiImeClient.StreamCallback() {
+        String recheckPrompt = "Periksa kembali jawaban berikut dengan sangat teliti.\n"
+                + "Pastikan jawaban benar-benar menjawab pertanyaan inti dan cocok persis dengan pilihan yang tersedia (jika pilihan ganda).\n"
+                + "Keluarkan HANYA jawaban final yang paling benar tanpa awalan atau penjelasan:\n\n"
+                + "Soal / Konteks:\n" + contextSource + "\n\n"
+                + "Jawaban Sebelumnya:\n" + currentAnswer;
+
+        StringBuilder recheckOut = new StringBuilder();
+        geminiClient.streamAction(recheckPrompt, "", "ask", new GeminiImeClient.StreamCallback() {
             @Override
             public void onToken(String chunk) {
-                if ("Thinking...".equals(outputView.getText().toString())) {
-                    outputView.setText("");
-                }
-                aiOutputBuffer.append(chunk);
-                outputView.setText(aiOutputBuffer.toString());
+                recheckOut.append(chunk);
             }
 
             @Override
             public void onComplete(String fullText) {
                 isRequestRunning = false;
-                String answer = fullText.trim();
-                insertBtn.setVisibility(answer.isEmpty() ? View.GONE : View.VISIBLE);
-
-                if (isSolveMode && !answer.isEmpty()) {
-                    boolean clickedOrFilled = ScreenReaderService.performAutoAnswer(answer);
-                    if (clickedOrFilled) {
-                        outputView.setText(answer + "\n[Auto-pilih/isi berhasil]");
-                    }
+                updateUsageBanner();
+                String verified = fullText.trim();
+                if (!verified.isEmpty()) {
+                    aiOutputBuffer.setLength(0);
+                    aiOutputBuffer.append(verified);
+                    bottomActionRow.setVisibility(View.VISIBLE);
+                    boolean clicked = ScreenReaderService.performAutoAnswer(verified);
+                    outputView.setText("Terverifikasi Ulang: " + verified + (clicked ? "\n[Auto-pilih/isi berhasil]" : ""));
+                } else {
+                    outputView.setText("Gagal memverifikasi ulang jawaban.");
                 }
             }
 
             @Override
             public void onError(String message) {
                 isRequestRunning = false;
-                outputView.setText("Error: " + message);
+                updateUsageBanner();
+                outputView.setText("Error Verifikasi Ulang: " + message);
             }
         });
     }
 
-    private String readHostEditorText() {
-        InputConnection ic = ime.getCurrentInputConnection();
-        if (ic == null) return "";
-        ExtractedText et = ic.getExtractedText(new ExtractedTextRequest(), 0);
-        return et != null && et.text != null ? et.text.toString() : "";
-    }
+    private void startTwoStepVerifiedSolve(String rawScreenText, String statusLabel) {
+        isRequestRunning = true;
+        aiOutputBuffer.setLength(0);
+        promptPreview.setText(statusLabel);
+        outputView.setVisibility(View.VISIBLE);
+        outputView.setText("[Verifikasi 1/2] Menyaring soal & menganalisis...");
+        bottomActionRow.setVisibility(View.GONE);
 
-    private void commitAiOutputToHostApp() {
-        InputConnection ic = ime.getCurrentInputConnection();
-        if (ic != null && aiOutputBuffer.length() > 0) {
-            ic.commitText(aiOutputBuffer.toString(), 1);
-            hideStealth(true);
-        }
-    }
+        String pass1Prompt = "Dari teks mentah layar HP berikut, abaikan teks UI (jam, baterai, tombol navigasi, menu).\n"
+                + "1. Tuliskan kembali PERTANYAAN INTI dan OPSI JAWABAN yang ada.\n"
+                + "2. Tentukan JAWABAN AWAL yang paling benar beserta alasan singkat.\n\n"
+                + "Teks layar:\n" + rawScreenText;
 
-    private void addActionButton(Context ctx, LinearLayout parent, String label, String action) {
-        Button btn = makeSmallButton(ctx, label, "#1E293B");
-        btn.setOnClickListener(v -> {
-            isSolveMode = false;
-            runAction(action);
+        StringBuilder pass1Result = new StringBuilder();
+        geminiClient.streamAction(pass1Prompt, "", "ask", new GeminiImeClient.StreamCallback() {
+            @Override
+            public void onToken(String chunk) {
+                pass1Result.append(chunk);
+            }
+
+            @Override
+            public void onComplete(String firstPassFull) {
+                updateUsageBanner();
+                String analysis = firstPassFull.trim();
+                if (analysis.isEmpty()) {
+                    isRequestRunning = false;
+                    outputView.setText("Gagal membaca soal pada tahap 1.");
+                    return;
+                }
+
+                outputView.setText("[Verifikasi 2/2] Mengecek ulang kebenaran jawaban...");
+
+                String pass2Prompt = "Lakukan VERIFIKASI KEDUA secara ketat.\n"
+                        + "Periksa apakah JAWABAN AWAL benar-benar menjawab PERTANYAAN INTI dengan akurat (cek hitungan, fakta, dan bahasa).\n"
+                        + "Jika ada kekeliruan pada jawaban awal, perbaiki sekarang.\n"
+                        + "ATURAN OUTPUT WAJIB: Keluarkan HANYA teks persis pilihan jawaban yang benar (atau jawaban final singkatnya saja) tanpa penjelasan, tanpa awalan seperti 'Jawaban:', dan tanpa tanda kutip.\n\n"
+                        + "Teks Layar Asli:\n" + rawScreenText + "\n\n"
+                        + "Hasil Analisis Tahap 1:\n" + analysis;
+
+                StringBuilder pass2Result = new StringBuilder();
+                geminiClient.streamAction(pass2Prompt, "", "ask", new GeminiImeClient.StreamCallback() {
+                    @Override
+                    public void onToken(String chunk) {
+                        pass2Result.append(chunk);
+                    }
+
+                    @Override
+                    public void onComplete(String verifiedFull) {
+                        isRequestRunning = false;
+                        updateUsageBanner();
+                        String finalAnswer = verifiedFull.trim();
+                        aiOutputBuffer.setLength(0);
+                        aiOutputBuffer.append(finalAnswer);
+
+                        if (finalAnswer.isEmpty()) {
+                            outputView.setText("Tidak ada jawaban yang terverifikasi.");
+                            return;
+                        }
+
+                        bottomActionRow.setVisibility(View.VISIBLE);
+                        boolean clickedOrFilled = ScreenReaderService.performAutoAnswer(finalAnswer);
+                        if (clickedOrFilled) {
+                            outputView.setText("Terverifikasi (2x): " + finalAnswer + "\n[Auto-pilih/isi berhasil]");
+                        } else {
+                            outputView.setText("Terverifikasi (2x): " + finalAnswer);
+                        }
+                    }
+
+                    @Override
+                    public void onError(String message) {
+                        isRequestRunning = false;
+                        updateUsageBanner();
+                        outputView.setText("Error Verifikasi 2: " + message);
+                    }
+                });
+            }
+
+            @Override
+            public void onError(String message) {
+                isRequestRunning = false;
+                updateUsageBanner();
+                outputView.setText("Error Verifikasi 1: " + message);
+            }
         });
-        parent.addView(btn);
     }
 
-    private Button makeSmallButton(Context ctx, String label, String hexBg) {
-        Button b = new Button(ctx);
-        b.setText(label);
-        b.setAllCaps(false);
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        b.setTextColor(Color.WHITE);
-        b.setBackgroundColor(Color.parseColor(hexBg));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 34)
-        );
-        lp.setMarginStart(dp(ctx, 6));
-        b.setLayoutParams(lp);
-        int hp = dp(ctx, 10);
-        b.setPadding(hp, 0, hp, 0);
-        return b;
-    }
-
-    private int dp(Context ctx, int value) {
-        return (int) TypedValue.applyDimension(
-                TypedValue.COMPLEX_UNIT_DIP, value, ctx.getResources().getDisplayMetrics()
-        );
-    }
-                                    }
-                
+    private void runNormalAction(String action) {
+        String editorText = readHostEditorText();
+        
