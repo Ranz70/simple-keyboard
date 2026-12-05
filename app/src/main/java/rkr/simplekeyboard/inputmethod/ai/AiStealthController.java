@@ -472,4 +472,4 @@ public class AiStealthController {
 
     private void runNormalAction(String action) {
         String editorText = readHostEditorText();
-        
+    
