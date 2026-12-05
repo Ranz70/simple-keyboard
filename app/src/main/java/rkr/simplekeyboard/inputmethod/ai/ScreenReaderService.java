@@ -1,6 +1,7 @@
 package rkr.simplekeyboard.inputmethod.ai;
 
 import android.accessibilityservice.AccessibilityService;
+import android.graphics.Rect;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.accessibility.AccessibilityEvent;
@@ -37,7 +38,8 @@ public class ScreenReaderService extends AccessibilityService {
             }
             int type = event.getEventType();
             if (type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
-                    || type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+                    || type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+                    || type == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
                 listener.onScreenContentChanged();
             }
         }
@@ -57,16 +59,29 @@ public class ScreenReaderService extends AccessibilityService {
     }
 
     /**
-     * Membaca SELURUH pohon teks dari jendela aplikasi aktif (termasuk bagian halaman
-     * yang berada di belakang/tertutup papan keyboard) tanpa menutup keyboard.
+     * Hanya mengambil teks yang BENAR-BENAR TAMPAK di area layar terbuka
+     * (di atas batas atas papan keyboard/panel AI) dan mengabaikan soal lama
+     * yang sudah tergulir ke luar layar atau tertutup keyboard.
      */
     public static String captureScreenText() {
         if (instance == null) return "";
         List<String> lines = new ArrayList<>();
+        int maxVisibleBottom = Integer.MAX_VALUE;
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             List<AccessibilityWindowInfo> windows = instance.getWindows();
             if (windows != null) {
+                // Cari batas atas jendela keyboard/IME agar area yang tertutup keyboard tidak diambil
+                for (AccessibilityWindowInfo win : windows) {
+                    if (win != null && win.getType() == AccessibilityWindowInfo.TYPE_INPUT_METHOD) {
+                        Rect imeBounds = new Rect();
+                        win.getBoundsInScreen(imeBounds);
+                        if (imeBounds.top > 0) {
+                            maxVisibleBottom = imeBounds.top;
+                        }
+                    }
+                }
+
                 for (AccessibilityWindowInfo win : windows) {
                     if (win == null) continue;
                     int type = win.getType();
@@ -79,7 +94,7 @@ public class ScreenReaderService extends AccessibilityService {
                         CharSequence pkg = root.getPackageName();
                         if (pkg != null && !"rkr.simplekeyboard.inputmethod".equals(pkg.toString())) {
                             root.refresh();
-                            collectAllNodesText(root, lines);
+                            collectVisibleNodesText(root, maxVisibleBottom, lines);
                         }
                     }
                 }
@@ -92,7 +107,7 @@ public class ScreenReaderService extends AccessibilityService {
                 CharSequence pkg = activeRoot.getPackageName();
                 if (pkg == null || !"rkr.simplekeyboard.inputmethod".equals(pkg.toString())) {
                     activeRoot.refresh();
-                    collectAllNodesText(activeRoot, lines);
+                    collectVisibleNodesText(activeRoot, maxVisibleBottom, lines);
                 }
             }
         }
@@ -193,8 +208,21 @@ public class ScreenReaderService extends AccessibilityService {
         return null;
     }
 
-    private static void collectAllNodesText(AccessibilityNodeInfo node, List<String> out) {
+    private static void collectVisibleNodesText(AccessibilityNodeInfo node, int maxVisibleBottom, List<String> out) {
         if (node == null) return;
+
+        // Lewati elemen yang sudah tergulir keluar layar (nomor-nomor sebelumnya di atas)
+        if (!node.isVisibleToUser()) {
+            return;
+        }
+
+        Rect bounds = new Rect();
+        node.getBoundsInScreen(bounds);
+        // Lewati elemen yang tertutup oleh papan keyboard/panel AI di bawah
+        if (bounds.top >= maxVisibleBottom || bounds.bottom <= 0) {
+            return;
+        }
+
         CharSequence text = node.getText();
         CharSequence desc = node.getContentDescription();
 
@@ -215,7 +243,7 @@ public class ScreenReaderService extends AccessibilityService {
         for (int i = 0; i < count; i++) {
             AccessibilityNodeInfo child = node.getChild(i);
             if (child != null) {
-                collectAllNodesText(child, out);
+                collectVisibleNodesText(child, maxVisibleBottom, out);
             }
         }
     }
