@@ -31,7 +31,7 @@ public class AiStealthController {
         String currentText = ScreenReaderService.captureScreenText().trim();
         if (!currentText.isEmpty() && !currentText.equals(lastScannedScreenText)) {
             lastScannedScreenText = currentText;
-            startTwoStepVerifiedSolve(currentText, "[Auto-Scan soal baru]");
+            startFastVerifiedSolve(currentText, "[Auto-Scan soal baru]");
         }
     };
 
@@ -120,7 +120,7 @@ public class AiStealthController {
         bottomActionRow.setVisibility(View.GONE);
         insertBtn = makeSmallButton(ctx, "Insert to App", "#2563EB");
         insertBtn.setOnClickListener(v -> commitAiOutputToHostApp());
-        reverifyBtn = makeSmallButton(ctx, "Verifikasi Ulang", "#D97706");
+        reverifyBtn = makeSmallButton(ctx, "Cek Ulang", "#D97706");
         reverifyBtn.setOnClickListener(v -> manuallyReverifyAnswer());
         bottomActionRow.addView(insertBtn);
         bottomActionRow.addView(reverifyBtn);
@@ -132,7 +132,7 @@ public class AiStealthController {
         ScreenReaderService.setScreenChangeListener(() -> {
             if (isUnlocked && autoMode) {
                 autoHandler.removeCallbacks(debouncedAutoScan);
-                autoHandler.postDelayed(debouncedAutoScan, 1400);
+                autoHandler.postDelayed(debouncedAutoScan, 450);
             }
         });
     }
@@ -237,74 +237,57 @@ public class AiStealthController {
             return;
         }
         lastScannedScreenText = screenText;
-        startTwoStepVerifiedSolve(screenText, "[Teks layar berhasil di-scan]");
+        startFastVerifiedSolve(screenText, "[Scan Turbo Aktif]");
     }
 
     private void manuallyReverifyAnswer() {
         if (isRequestRunning) return;
-        String currentAnswer = aiOutputBuffer.toString().trim();
-        if (currentAnswer.isEmpty()) return;
         String contextSource = !lastScannedScreenText.isEmpty() ? lastScannedScreenText : aiPromptBuffer.toString();
+        if (contextSource.isEmpty()) return;
+        startFastVerifiedSolve(contextSource, "[Cek Ulang Cepat]");
+    }
+
+    private void startFastVerifiedSolve(String rawScreenText, String statusLabel) {
         isRequestRunning = true;
+        aiOutputBuffer.setLength(0);
+        promptPreview.setText(statusLabel);
         outputView.setVisibility(View.VISIBLE);
-        outputView.setText("[Verifikasi Ulang] Mengecek kembali jawaban...");
+        outputView.setText("Menyaring soal & memverifikasi...");
         bottomActionRow.setVisibility(View.GONE);
 
-        String prompt = "Periksa kembali jawaban berikut dengan teliti. Pastikan jawaban benar-benar menjawab pertanyaan inti dan cocok persis dengan opsi (jika pilihan ganda). Keluarkan HANYA jawaban final paling benar tanpa penjelasan:\n\nSoal:\n" + contextSource + "\n\nJawaban Sebelumnya:\n" + currentAnswer;
-        geminiClient.streamAction(prompt, "", "ask", new GeminiImeClient.StreamCallback() {
+        String fastPrompt = "Abaikan teks UI layar (jam, baterai, tombol menu). Lakukan 3 langkah singkat dalam 1 respons:\n"
+                + "SOAL: <tulis pertanyaan inti 1 baris>\n"
+                + "CEK: <verifikasi jawaban benar & cocokkan dengan opsi yang ada>\n"
+                + "FINAL: <tulis HANYA teks persis pilihan jawaban yang benar atau jawaban singkatnya tanpa tanda kutip>\n\n"
+                + "Teks Layar:\n" + rawScreenText;
+
+        geminiClient.streamAction(fastPrompt, "", "ask", new GeminiImeClient.StreamCallback() {
             @Override public void onToken(String chunk) {}
             @Override public void onComplete(String fullText) {
                 isRequestRunning = false;
                 updateUsageBanner();
-                String verified = fullText.trim();
-                if (!verified.isEmpty()) {
-                    aiOutputBuffer.setLength(0);
-                    aiOutputBuffer.append(verified);
-                    bottomActionRow.setVisibility(View.VISIBLE);
-                    boolean clicked = ScreenReaderService.performAutoAnswer(verified);
-                    outputView.setText("Terverifikasi Ulang: " + verified + (clicked ? "\n[Auto-pilih/isi berhasil]" : ""));
-                } else outputView.setText("Gagal memverifikasi ulang jawaban.");
+                String finalAnswer = extractFinalAnswer(fullText);
+                aiOutputBuffer.setLength(0);
+                aiOutputBuffer.append(finalAnswer);
+                if (finalAnswer.isEmpty()) { outputView.setText("Tidak ada jawaban terverifikasi."); return; }
+                bottomActionRow.setVisibility(View.VISIBLE);
+                boolean clicked = ScreenReaderService.performAutoAnswer(finalAnswer);
+                outputView.setText("Terverifikasi: " + finalAnswer + (clicked ? " [Auto-Klik]" : ""));
             }
             @Override public void onError(String msg) { isRequestRunning = false; updateUsageBanner(); outputView.setText("Error: " + msg); }
         });
     }
 
-    private void startTwoStepVerifiedSolve(String rawScreenText, String statusLabel) {
-        isRequestRunning = true;
-        aiOutputBuffer.setLength(0);
-        promptPreview.setText(statusLabel);
-        outputView.setVisibility(View.VISIBLE);
-        outputView.setText("[Verifikasi 1/2] Menyaring soal & menganalisis...");
-        bottomActionRow.setVisibility(View.GONE);
-
-        String pass1 = "Abaikan teks UI layar (jam, baterai, tombol menu). Ekstrak PERTANYAAN INTI dan OPSI JAWABAN, lalu tentukan JAWABAN AWAL yang paling benar beserta alasan singkat:\n\n" + rawScreenText;
-        geminiClient.streamAction(pass1, "", "ask", new GeminiImeClient.StreamCallback() {
-            @Override public void onToken(String chunk) {}
-            @Override public void onComplete(String firstPass) {
-                updateUsageBanner();
-                String analysis = firstPass.trim();
-                if (analysis.isEmpty()) { isRequestRunning = false; outputView.setText("Gagal membaca soal tahap 1."); return; }
-                outputView.setText("[Verifikasi 2/2] Mengecek ulang kebenaran jawaban...");
-
-                String pass2 = "VERIFIKASI KEDUA KETAT: Cek apakah JAWABAN AWAL benar-benar menjawab PERTANYAAN INTI secara akurat. Perbaiki jika keliru. WAJIB keluarkan HANYA teks persis pilihan jawaban yang benar (atau jawaban singkat finalnya) tanpa awalan dan tanpa penjelasan:\n\nTeks Layar:\n" + rawScreenText + "\n\nAnalisis Tahap 1:\n" + analysis;
-                geminiClient.streamAction(pass2, "", "ask", new GeminiImeClient.StreamCallback() {
-                    @Override public void onToken(String chunk) {}
-                    @Override public void onComplete(String verifiedFull) {
-                        isRequestRunning = false;
-                        updateUsageBanner();
-                        String finalAnswer = verifiedFull.trim();
-                        aiOutputBuffer.setLength(0);
-                        aiOutputBuffer.append(finalAnswer);
-                        if (finalAnswer.isEmpty()) { outputView.setText("Tidak ada jawaban terverifikasi."); return; }
-                        bottomActionRow.setVisibility(View.VISIBLE);
-                        boolean clicked = ScreenReaderService.performAutoAnswer(finalAnswer);
-                        outputView.setText("Terverifikasi (2x): " + finalAnswer + (clicked ? "\n[Auto-pilih/isi berhasil]" : ""));
-                    }
-                    @Override public void onError(String msg) { isRequestRunning = false; updateUsageBanner(); outputView.setText("Error Verifikasi 2: " + msg); }
-                });
+    private String extractFinalAnswer(String rawResponse) {
+        if (rawResponse == null) return "";
+        String[] lines = rawResponse.split("\\r?\\n");
+        for (int i = lines.length - 1; i >= 0; i--) {
+            String line = lines[i].trim();
+            if (line.toUpperCase().startsWith("FINAL:")) {
+                return line.substring(6).trim().replaceAll("^\"|\"$", "");
             }
-            @Override public void onError(String msg) { isRequestRunning = false; updateUsageBanner(); outputView.setText("Error Verifikasi 1: " + msg); }
-        });
+        }
+        return rawResponse.trim();
     }
 
     private void runNormalAction(String action) {
@@ -366,4 +349,5 @@ public class AiStealthController {
     private int dp(Context ctx, int value) {
         return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, ctx.getResources().getDisplayMetrics());
     }
-}
+            }
+        
