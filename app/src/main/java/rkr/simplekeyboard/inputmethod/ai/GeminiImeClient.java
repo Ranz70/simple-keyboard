@@ -37,7 +37,7 @@ public class GeminiImeClient {
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
-    private volatile String lastUsageStatus = "AI Siap (Groq / OpenRouter / Cloudflare)";
+    private volatile String lastUsageStatus = "AI Turbo Siap (<3 dtk)";
 
     public interface StreamCallback {
         void onToken(String chunk);
@@ -45,9 +45,7 @@ public class GeminiImeClient {
         void onError(String message);
     }
 
-    public GeminiImeClient(String ignoredEndpointUrl) {
-        // Menggunakan GROQ_API_KEY, OPENROUTER_API_KEY, dan CF_ACCOUNT_ID / CF_API_TOKEN
-    }
+    public GeminiImeClient(String ignoredEndpointUrl) {}
 
     public String getLastUsageStatus() {
         return lastUsageStatus;
@@ -58,17 +56,19 @@ public class GeminiImeClient {
 
         String groqKey = safeTrim(BuildConfig.GROQ_API_KEY);
         if (!groqKey.isEmpty()) {
+            // Prioritas 1: Groq 8B (Super cepat ~0.4 detik)
+            targets.add(new ProviderTarget(
+                    "Groq 8B Turbo",
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    groqKey,
+                    "llama-3.1-8b-instant"
+            ));
+            // Prioritas 2: Groq 70B (Akurasi tinggi ~1.2 detik)
             targets.add(new ProviderTarget(
                     "Groq 70B",
                     "https://api.groq.com/openai/v1/chat/completions",
                     groqKey,
                     "llama-3.3-70b-versatile"
-            ));
-            targets.add(new ProviderTarget(
-                    "Groq 8B",
-                    "https://api.groq.com/openai/v1/chat/completions",
-                    groqKey,
-                    "llama-3.1-8b-instant"
             ));
         }
 
@@ -87,16 +87,16 @@ public class GeminiImeClient {
         if (!cfAccountId.isEmpty() && !cfToken.isEmpty()) {
             String cfUrl = "https://api.cloudflare.com/client/v4/accounts/" + cfAccountId + "/ai/v1/chat/completions";
             targets.add(new ProviderTarget(
-                    "Cloudflare 70B",
-                    cfUrl,
-                    cfToken,
-                    "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
-            ));
-            targets.add(new ProviderTarget(
                     "Cloudflare 8B",
                     cfUrl,
                     cfToken,
                     "@cf/meta/llama-3.1-8b-instruct-fast"
+            ));
+            targets.add(new ProviderTarget(
+                    "Cloudflare 70B",
+                    cfUrl,
+                    cfToken,
+                    "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
             ));
         }
 
@@ -105,10 +105,11 @@ public class GeminiImeClient {
 
     public void streamAction(String prompt, String editorText, String action, StreamCallback callback) {
         executor.execute(() -> {
+            long startMs = System.currentTimeMillis();
             List<ProviderTarget> targets = buildAvailableTargets();
             if (targets.isEmpty()) {
                 lastUsageStatus = "API Key belum diisi di GitHub Secrets";
-                postError(callback, "Belum ada API Key (GROQ_API_KEY, OPENROUTER_API_KEY, atau CF_API_TOKEN) di GitHub Secrets.");
+                postError(callback, "Belum ada API Key (GROQ_API_KEY, OPENROUTER_API_KEY, atau CF_API_TOKEN).");
                 return;
             }
 
@@ -130,6 +131,8 @@ public class GeminiImeClient {
                     JSONObject body = new JSONObject();
                     body.put("model", target.model);
                     body.put("messages", messages);
+                    body.put("temperature", 0.0);
+                    body.put("max_tokens", 220);
                     body.put("stream", true);
 
                     JSONObject streamOpts = new JSONObject();
@@ -139,8 +142,8 @@ public class GeminiImeClient {
                     URL url = new URL(target.endpoint);
                     conn = (HttpURLConnection) url.openConnection();
                     conn.setRequestMethod("POST");
-                    conn.setConnectTimeout(10000);
-                    conn.setReadTimeout(30000);
+                    conn.setConnectTimeout(4000);
+                    conn.setReadTimeout(10000);
                     conn.setDoOutput(true);
                     conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
                     conn.setRequestProperty("Authorization", "Bearer " + target.apiKey);
@@ -154,19 +157,17 @@ public class GeminiImeClient {
                     int code = conn.getResponseCode();
                     if (code < 200 || code >= 300) {
                         String errBody = readStream(conn.getErrorStream());
-                        String reason = (code == 429 || code == 402) ? "Limit/Habis" : ("HTTP " + code);
+                        String reason = (code == 429 || code == 402) ? "Limit" : ("HTTP " + code);
                         lastError = "[" + target.name + "] " + reason + (errBody.isEmpty() ? "" : ": " + errBody);
                         if (i < targets.size() - 1) {
-                            switchedNote = " (" + target.name + " " + reason + " -> pindah)";
-                            Thread.sleep(300);
+                            switchedNote = " (" + target.name + " " + reason + "->pindah)";
                             continue;
                         }
-                        lastUsageStatus = "Semua API Limit/Error (" + target.name + " " + reason + ")";
+                        lastUsageStatus = "Semua API Limit/Error";
                         postError(callback, lastError);
                         return;
                     }
 
-                    // Baca info sisa kuota dari header HTTP (terutama Groq)
                     String remReq = conn.getHeaderField("x-ratelimit-remaining-requests");
                     String limReq = conn.getHeaderField("x-ratelimit-limit-requests");
                     String remTok = conn.getHeaderField("x-ratelimit-remaining-tokens");
@@ -199,23 +200,17 @@ public class GeminiImeClient {
                         }
                     }
 
-                    // Susun laporan batas penggunaan AI
+                    double elapsedSec = (System.currentTimeMillis() - startMs) / 1000.0;
                     StringBuilder statusSb = new StringBuilder();
-                    statusSb.append("AI: ").append(target.name);
+                    statusSb.append(String.format("%.1fdtk", elapsedSec)).append(" | ").append(target.name);
                     if (remReq != null && !remReq.isEmpty()) {
-                        statusSb.append(" | Sisa Req: ").append(remReq);
-                        if (limReq != null && !limReq.isEmpty()) {
-                            statusSb.append("/").append(limReq);
-                        }
+                        statusSb.append(" | Req: ").append(remReq);
+                        if (limReq != null && !limReq.isEmpty()) statusSb.append("/").append(limReq);
                     }
                     if (remTok != null && !remTok.isEmpty()) {
-                        statusSb.append(" | Sisa Token: ").append(remTok);
+                        statusSb.append(" | Tok: ").append(remTok);
                     } else if (totalTokensUsed > 0) {
-                        statusSb.append(" | Terpakai: ").append(totalTokensUsed).append(" token");
-                    } else if (target.name.startsWith("Cloudflare")) {
-                        statusSb.append(" | Kuota: 10.000 Neurons/hari");
-                    } else if (target.name.startsWith("OpenRouter")) {
-                        statusSb.append(" | Jalur Free Aktif");
+                        statusSb.append(" | Pakai: ").append(totalTokensUsed).append(" tok");
                     }
                     statusSb.append(switchedNote);
                     lastUsageStatus = statusSb.toString();
@@ -224,18 +219,13 @@ public class GeminiImeClient {
                     mainHandler.post(() -> callback.onComplete(finalText));
                     return;
                 } catch (Exception e) {
-                    lastError = "[" + target.name + "] " + (e.getMessage() != null ? e.getMessage() : "Network error");
+                    lastError = "[" + target.name + "] " + (e.getMessage() != null ? e.getMessage() : "Timeout");
                     if (i < targets.size() - 1) {
-                        switchedNote = " (" + target.name + " error -> pindah)";
-                        try {
-                            Thread.sleep(300);
-                        } catch (InterruptedException ignored) {}
+                        switchedNote = " (" + target.name + " timeout->pindah)";
                         continue;
                     }
                 } finally {
-                    if (conn != null) {
-                        conn.disconnect();
-                    }
+                    if (conn != null) conn.disconnect();
                 }
             }
 
@@ -245,7 +235,7 @@ public class GeminiImeClient {
     }
 
     private String buildSystemInstruction(String action) {
-        String base = "You are a fast, accurate AI assistant built directly inside a mobile keyboard. Return ready-to-insert text without unnecessary preamble.";
+        String base = "You are an ultra-fast, accurate AI assistant inside a mobile keyboard.";
         switch (action) {
             case "grammar":
                 return base + " Fix spelling and grammar while keeping the original language. Output ONLY the corrected text.";
@@ -258,7 +248,7 @@ public class GeminiImeClient {
             case "reply":
                 return base + " Draft a short, natural reply ready to send. Output ONLY the reply.";
             default:
-                return base + " Follow the user's instructions strictly and accurately.";
+                return base + " Follow instructions strictly and concisely.";
         }
     }
 
@@ -266,17 +256,13 @@ public class GeminiImeClient {
         boolean hasEditor = editorText != null && !editorText.trim().isEmpty();
         boolean hasPrompt = prompt != null && !prompt.trim().isEmpty();
         if ("ask".equals(action)) {
-            if (hasEditor && hasPrompt) {
-                return "App text:\n" + editorText + "\n\nRequest: " + prompt;
-            }
+            if (hasEditor && hasPrompt) return "App text:\n" + editorText + "\n\nRequest: " + prompt;
             return hasPrompt ? prompt : (hasEditor ? editorText : "");
         }
         return hasEditor ? editorText : (hasPrompt ? prompt : "");
     }
 
-    private String safeTrim(String val) {
-        return val == null ? "" : val.trim();
-    }
+    private String safeTrim(String val) { return val == null ? "" : val.trim(); }
 
     private String readStream(InputStream is) {
         if (is == null) return "";
@@ -285,12 +271,8 @@ public class GeminiImeClient {
             String l;
             while ((l = br.readLine()) != null) sb.append(l);
             return sb.toString();
-        } catch (Exception e) {
-            return "";
-        }
+        } catch (Exception e) { return ""; }
     }
 
-    private void postError(StreamCallback cb, String msg) {
-        mainHandler.post(() -> cb.onError(msg));
-    }
-                    }
+    private void postError(StreamCallback cb, String msg) { mainHandler.post(() -> cb.onError(msg)); }
+}
