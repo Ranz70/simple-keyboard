@@ -255,11 +255,11 @@ public class AiStealthController {
         outputView.setText("Menyaring soal & memverifikasi...");
         bottomActionRow.setVisibility(View.GONE);
 
-        String fastPrompt = "Abaikan teks UI layar (jam, baterai, tombol menu). Lakukan 3 langkah singkat dalam 1 respons:\n"
-                + "SOAL: <tulis pertanyaan inti 1 baris>\n"
-                + "CEK: <verifikasi jawaban benar & cocokkan dengan opsi yang ada>\n"
-                + "FINAL: <tulis HANYA teks persis pilihan jawaban yang benar atau jawaban singkatnya tanpa tanda kutip>\n\n"
-                + "Teks Layar:\n" + rawScreenText;
+        String trimmedScreen = rawScreenText.length() > 2500 ? rawScreenText.substring(0, 2500) : rawScreenText;
+        String fastPrompt = "Saring soal inti dari teks layar berikut (abaikan menu/UI browser). Cek kebenaran jawabannya dengan teliti lalu tulis format:\n"
+                + "CEK: <alasan verifikasi 1 kalimat>\n"
+                + "FINAL: <tulis teks persis pilihan jawaban yang benar atau jawaban singkatnya>\n\n"
+                + "Teks Layar:\n" + trimmedScreen;
 
         geminiClient.streamAction(fastPrompt, "", "ask", new GeminiImeClient.StreamCallback() {
             @Override public void onToken(String chunk) {}
@@ -269,25 +269,40 @@ public class AiStealthController {
                 String finalAnswer = extractFinalAnswer(fullText);
                 aiOutputBuffer.setLength(0);
                 aiOutputBuffer.append(finalAnswer);
-                if (finalAnswer.isEmpty()) { outputView.setText("Tidak ada jawaban terverifikasi."); return; }
+                if (finalAnswer.isEmpty()) {
+                    outputView.setText("Gagal mendapatkan jawaban dari AI.");
+                    return;
+                }
                 bottomActionRow.setVisibility(View.VISIBLE);
                 boolean clicked = ScreenReaderService.performAutoAnswer(finalAnswer);
                 outputView.setText("Terverifikasi: " + finalAnswer + (clicked ? " [Auto-Klik]" : ""));
             }
-            @Override public void onError(String msg) { isRequestRunning = false; updateUsageBanner(); outputView.setText("Error: " + msg); }
+            @Override public void onError(String msg) {
+                isRequestRunning = false;
+                updateUsageBanner();
+                outputView.setText("Error: " + msg);
+            }
         });
     }
 
     private String extractFinalAnswer(String rawResponse) {
         if (rawResponse == null) return "";
-        String[] lines = rawResponse.split("\\r?\\n");
+        String cleaned = rawResponse.replaceAll("(?s)<think>.*?</think>", "").trim();
+        String[] lines = cleaned.split("\\r?\\n");
         for (int i = lines.length - 1; i >= 0; i--) {
             String line = lines[i].trim();
             if (line.toUpperCase().startsWith("FINAL:")) {
-                return line.substring(6).trim().replaceAll("^\"|\"$", "");
+                String ans = line.substring(6).trim().replaceAll("^\"|\"$", "");
+                if (!ans.isEmpty()) return ans;
             }
         }
-        return rawResponse.trim();
+        for (int i = lines.length - 1; i >= 0; i--) {
+            String line = lines[i].trim();
+            if (!line.isEmpty() && !line.toUpperCase().startsWith("CEK:") && !line.toUpperCase().startsWith("SOAL:")) {
+                return line.replaceAll("^\"|\"$", "");
+            }
+        }
+        return cleaned;
     }
 
     private void runNormalAction(String action) {
@@ -309,7 +324,11 @@ public class AiStealthController {
                 updateUsageBanner();
                 bottomActionRow.setVisibility(fullText.isEmpty() ? View.GONE : View.VISIBLE);
             }
-            @Override public void onError(String msg) { isRequestRunning = false; updateUsageBanner(); outputView.setText("Error: " + msg); }
+            @Override public void onError(String msg) {
+                isRequestRunning = false;
+                updateUsageBanner();
+                outputView.setText("Error: " + msg);
+            }
         });
     }
 
@@ -349,5 +368,4 @@ public class AiStealthController {
     private int dp(Context ctx, int value) {
         return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, ctx.getResources().getDisplayMetrics());
     }
-            }
-        
+}
