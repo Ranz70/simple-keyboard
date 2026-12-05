@@ -60,8 +60,8 @@ public class ScreenReaderService extends AccessibilityService {
     }
 
     /**
-     * Memindai HANYA teks yang masih berada di viewport aktif (tidak ter-scroll ke atas),
-     * namun tetap menyertakan elemen di area bawah yang tertutup keyboard.
+     * Mengambil teks soal yang tampak di layar DAN yang tertutup di bawah keyboard,
+     * namun MEMBUANG teks yang sudah ter-scroll ke atas melewati batas atas WebView/ScrollView.
      */
     public static String captureScreenText() {
         if (instance == null) return "";
@@ -69,7 +69,7 @@ public class ScreenReaderService extends AccessibilityService {
 
         DisplayMetrics dm = instance.getResources().getDisplayMetrics();
         int screenHeight = dm.heightPixels;
-        int minTopY = (int) (75 * dm.density);
+        int defaultTopY = (int) (75 * dm.density);
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             List<AccessibilityWindowInfo> windows = instance.getWindows();
@@ -86,7 +86,8 @@ public class ScreenReaderService extends AccessibilityService {
                         CharSequence pkg = root.getPackageName();
                         if (pkg != null && !"rkr.simplekeyboard.inputmethod".equals(pkg.toString())) {
                             root.refresh();
-                            collectViewportAndUnderImeText(root, minTopY, screenHeight, lines);
+                            int viewportTop = findScrollContainerTop(root, defaultTopY);
+                            collectNodesBelowTopAndUnderIme(root, viewportTop, screenHeight, lines);
                         }
                     }
                 }
@@ -99,7 +100,8 @@ public class ScreenReaderService extends AccessibilityService {
                 CharSequence pkg = activeRoot.getPackageName();
                 if (pkg == null || !"rkr.simplekeyboard.inputmethod".equals(pkg.toString())) {
                     activeRoot.refresh();
-                    collectViewportAndUnderImeText(activeRoot, minTopY, screenHeight, lines);
+                    int viewportTop = findScrollContainerTop(activeRoot, defaultTopY);
+                    collectNodesBelowTopAndUnderIme(activeRoot, viewportTop, screenHeight, lines);
                 }
             }
         }
@@ -110,6 +112,28 @@ public class ScreenReaderService extends AccessibilityService {
             sb.append(line);
         }
         return sb.toString();
+    }
+
+    /**
+     * Mendeteksi tepi atas kontainer scroll (WebView / ScrollView / RecyclerView)
+     * agar elemen yang tergulir di atas garis ini otomatis dibuang.
+     */
+    private static int findScrollContainerTop(AccessibilityNodeInfo node, int fallbackTop) {
+        if (node == null) return fallbackTop;
+        CharSequence cls = node.getClassName();
+        if (node.isScrollable() || (cls != null && cls.toString().contains("WebView"))) {
+            Rect r = new Rect();
+            node.getBoundsInScreen(r);
+            if (r.top > 0) {
+                return Math.max(r.top, fallbackTop);
+            }
+        }
+        int count = node.getChildCount();
+        for (int i = 0; i < count; i++) {
+            int found = findScrollContainerTop(node.getChild(i), -1);
+            if (found > 0) return Math.max(found, fallbackTop);
+        }
+        return fallbackTop;
     }
 
     public static boolean performAutoAnswer(String aiAnswer) {
@@ -200,9 +224,9 @@ public class ScreenReaderService extends AccessibilityService {
         return null;
     }
 
-    private static void collectViewportAndUnderImeText(
+    private static void collectNodesBelowTopAndUnderIme(
             AccessibilityNodeInfo node,
-            int minTopY,
+            int viewportTop,
             int screenHeight,
             List<String> out
     ) {
@@ -211,14 +235,19 @@ public class ScreenReaderService extends AccessibilityService {
         Rect bounds = new Rect();
         node.getBoundsInScreen(bounds);
 
-        // Lewati cabang yang seluruh kotaknya sudah berada di atas batas viewport
-        if (bounds.bottom <= minTopY || bounds.top >= screenHeight) {
+        // 1. Buang node yang sudah tergulir di atas tepi atas WebView/ScrollView
+        if (bounds.bottom <= viewportTop) {
             return;
         }
 
-        // Ambil teks HANYA jika node itu sendiri masih dianggap terlihat di viewport oleh browser/sistem
-        // (mengabaikan teks lama yang sudah tergulir ke luar atas layar WebView)
-        if (node.isVisibleToUser() && bounds.height() > 0 && bounds.width() > 0) {
+        // 2. Buang node yang berada di luar batas bawah layar fisik
+        //    (node yang tertutup keyboard memiliki bounds.top < screenHeight, jadi TETAP DIAMBIL)
+        if (bounds.top >= screenHeight) {
+            return;
+        }
+
+        // Ambil teks tanpa mengecek isVisibleToUser() agar elemen di balik keyboard tetap terbaca
+        if (bounds.height() > 0 && bounds.width() > 0) {
             CharSequence text = node.getText();
             CharSequence desc = node.getContentDescription();
 
@@ -236,13 +265,12 @@ public class ScreenReaderService extends AccessibilityService {
             }
         }
 
-        // Tetap telusuri anak-anaknya meskipun kontainer induknya bertanda tidak terlihat penuh
         int count = node.getChildCount();
         for (int i = 0; i < count; i++) {
             AccessibilityNodeInfo child = node.getChild(i);
             if (child != null) {
-                collectViewportAndUnderImeText(child, minTopY, screenHeight, out);
+                collectNodesBelowTopAndUnderIme(child, viewportTop, screenHeight, out);
             }
         }
     }
-}
+            }
