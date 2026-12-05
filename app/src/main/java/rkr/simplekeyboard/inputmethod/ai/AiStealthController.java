@@ -18,7 +18,7 @@ public class AiStealthController {
     private final GeminiImeClient geminiClient;
     private final LinearLayout rootContainer, drawer, bottomActionRow;
     private final TextView promptPreview, usageStatusView, outputView;
-    private final Button insertBtn, reverifyBtn, autoToggleBtn;
+    private final Button copyBtn, reverifyBtn, autoToggleBtn;
     private final Handler autoHandler = new Handler(Looper.getMainLooper());
     private final StringBuilder typedTriggerBuffer = new StringBuilder();
     private final StringBuilder aiPromptBuffer = new StringBuilder();
@@ -110,23 +110,30 @@ public class AiStealthController {
         usageStatusView.setText(geminiClient.getLastUsageStatus());
         drawer.addView(usageStatusView);
 
+        // Kotak tempat munculnya jawaban langsung di atas keyboard
         outputView = new TextView(ctx);
-        outputView.setTextColor(Color.parseColor("#E2E8F0"));
+        outputView.setTextColor(Color.parseColor("#F8FAFC"));
+        outputView.setBackgroundColor(Color.parseColor("#1E293B"));
         outputView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        outputView.setMaxLines(5);
+        outputView.setMaxLines(8);
         outputView.setMovementMethod(new ScrollingMovementMethod());
-        outputView.setPadding(0, dp(ctx, 4), 0, dp(ctx, 5));
+        int outPad = dp(ctx, 8);
+        outputView.setPadding(outPad, outPad, outPad, outPad);
         outputView.setVisibility(View.GONE);
         drawer.addView(outputView);
 
         bottomActionRow = new LinearLayout(ctx);
         bottomActionRow.setOrientation(LinearLayout.HORIZONTAL);
+        bottomActionRow.setPadding(0, dp(ctx, 5), 0, 0);
         bottomActionRow.setVisibility(View.GONE);
-        insertBtn = makeSmallButton(ctx, "Insert to App", "#2563EB");
-        insertBtn.setOnClickListener(v -> commitAiOutputToHostApp());
+
+        copyBtn = makeSmallButton(ctx, "Copy Jawaban", "#2563EB");
+        copyBtn.setOnClickListener(v -> copyOutputToClipboard());
+
         reverifyBtn = makeSmallButton(ctx, "Cek Ulang", "#D97706");
         reverifyBtn.setOnClickListener(v -> manuallyReverifyAnswer());
-        bottomActionRow.addView(insertBtn);
+
+        bottomActionRow.addView(copyBtn);
         bottomActionRow.addView(reverifyBtn);
         drawer.addView(bottomActionRow);
 
@@ -231,6 +238,16 @@ public class AiStealthController {
         outputView.setText("Clipboard kosong.");
     }
 
+    private void copyOutputToClipboard() {
+        if (aiOutputBuffer.length() == 0) return;
+        ClipboardManager cm = (ClipboardManager) ime.getSystemService(Context.CLIPBOARD_SERVICE);
+        if (cm != null) {
+            cm.setPrimaryClip(ClipData.newPlainText("AI Answer", aiOutputBuffer.toString()));
+            copyBtn.setText("Tersalin!");
+            autoHandler.postDelayed(() -> copyBtn.setText("Copy Jawaban"), 1200);
+        }
+    }
+
     private void scanScreenAndSolve(boolean silentIfEmpty) {
         if (!ScreenReaderService.isConnected()) {
             if (silentIfEmpty) return;
@@ -289,16 +306,9 @@ public class AiStealthController {
                     outputView.setText("Gagal mendapatkan jawaban dari AI.");
                     return;
                 }
+                // Tampilkan jawaban langsung di kotak panel keyboard tanpa mengetik ke kolom input aplikasi
+                outputView.setText(finalAnswer);
                 bottomActionRow.setVisibility(View.VISIBLE);
-
-                boolean anyClicked = false;
-                for (String line : finalAnswer.split("\\r?\\n")) {
-                    String optionText = line.replaceFirst("^\\d+[.)]\\s*", "").trim();
-                    if (!optionText.isEmpty() && ScreenReaderService.performAutoAnswer(optionText)) {
-                        anyClicked = true;
-                    }
-                }
-                outputView.setText(finalAnswer + (anyClicked ? "\n[Auto-Klik Berhasil]" : ""));
             }
             @Override public void onError(String msg) {
                 isRequestRunning = false;
@@ -355,11 +365,6 @@ public class AiStealthController {
         return et != null && et.text != null ? et.text.toString() : "";
     }
 
-    private void commitAiOutputToHostApp() {
-        InputConnection ic = ime.getCurrentInputConnection();
-        if (ic != null && aiOutputBuffer.length() > 0) { ic.commitText(aiOutputBuffer.toString(), 1); hideStealth(true); }
-    }
-
     private void addActionButton(Context ctx, LinearLayout parent, String label, String action) {
         Button btn = makeSmallButton(ctx, label, "#1E293B");
         btn.setOnClickListener(v -> runNormalAction(action));
@@ -384,4 +389,5 @@ public class AiStealthController {
     private int dp(Context ctx, int value) {
         return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, ctx.getResources().getDisplayMetrics());
     }
-        }
+            }
+                
