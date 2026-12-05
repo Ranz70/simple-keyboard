@@ -60,15 +60,16 @@ public class ScreenReaderService extends AccessibilityService {
     }
 
     /**
-     * Mengambil teks soal yang tampak di layar DAN yang tertutup di bawah keyboard,
-     * namun MEMBUANG teks yang sudah ter-scroll ke atas melewati batas atas WebView/ScrollView.
+     * Menggunakan penanda urutan pohon DOM:
+     * 1. Melewati semua teks lama sebelum baris pertama yang terlihat di area baca (sudah ter-scroll ke atas).
+     * 2. Begitu bertemu teks pertama yang terlihat di layar, mengambil SEMUA teks berikutnya
+     *    termasuk yang berada di bawah keyboard maupun yang dilaporkan WebView berukuran 0x0.
      */
     public static String captureScreenText() {
         if (instance == null) return "";
         List<String> lines = new ArrayList<>();
 
         DisplayMetrics dm = instance.getResources().getDisplayMetrics();
-        int screenHeight = dm.heightPixels;
         int defaultTopY = (int) (75 * dm.density);
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
@@ -87,7 +88,8 @@ public class ScreenReaderService extends AccessibilityService {
                         if (pkg != null && !"rkr.simplekeyboard.inputmethod".equals(pkg.toString())) {
                             root.refresh();
                             int viewportTop = findScrollContainerTop(root, defaultTopY);
-                            collectNodesBelowTopAndUnderIme(root, viewportTop, screenHeight, lines);
+                            boolean[] started = new boolean[]{false};
+                            collectFromFirstVisibleOnward(root, viewportTop, started, lines);
                         }
                     }
                 }
@@ -101,7 +103,8 @@ public class ScreenReaderService extends AccessibilityService {
                 if (pkg == null || !"rkr.simplekeyboard.inputmethod".equals(pkg.toString())) {
                     activeRoot.refresh();
                     int viewportTop = findScrollContainerTop(activeRoot, defaultTopY);
-                    collectNodesBelowTopAndUnderIme(activeRoot, viewportTop, screenHeight, lines);
+                    boolean[] started = new boolean[]{false};
+                    collectFromFirstVisibleOnward(activeRoot, viewportTop, started, lines);
                 }
             }
         }
@@ -114,10 +117,6 @@ public class ScreenReaderService extends AccessibilityService {
         return sb.toString();
     }
 
-    /**
-     * Mendeteksi tepi atas kontainer scroll (WebView / ScrollView / RecyclerView)
-     * agar elemen yang tergulir di atas garis ini otomatis dibuang.
-     */
     private static int findScrollContainerTop(AccessibilityNodeInfo node, int fallbackTop) {
         if (node == null) return fallbackTop;
         CharSequence cls = node.getClassName();
@@ -134,6 +133,51 @@ public class ScreenReaderService extends AccessibilityService {
             if (found > 0) return Math.max(found, fallbackTop);
         }
         return fallbackTop;
+    }
+
+    private static void collectFromFirstVisibleOnward(
+            AccessibilityNodeInfo node,
+            int viewportTop,
+            boolean[] started,
+            List<String> out
+    ) {
+        if (node == null) return;
+
+        Rect bounds = new Rect();
+        node.getBoundsInScreen(bounds);
+
+        String textStr = node.getText() != null ? node.getText().toString().trim() : "";
+        String descStr = node.getContentDescription() != null ? node.getContentDescription().toString().trim() : "";
+        String content = !textStr.isEmpty() ? textStr : descStr;
+
+        if (!content.isEmpty() && !isNoiseUiText(content)) {
+            if (!started[0]) {
+                // Cek apakah teks ini sudah masuk ke area baca di layar (bukan yang ter-scroll ke atas)
+                if (bounds.bottom > viewportTop && bounds.height() > 0) {
+                    started[0] = true;
+                }
+            }
+            if (started[0] && !out.contains(content)) {
+                out.add(content);
+            }
+        }
+
+        int count = node.getChildCount();
+        for (int i = 0; i < count; i++) {
+            AccessibilityNodeInfo child = node.getChild(i);
+            if (child != null) {
+                collectFromFirstVisibleOnward(child, viewportTop, started, out);
+            }
+        }
+    }
+
+    private static boolean isNoiseUiText(String s) {
+        String lower = s.toLowerCase();
+        return lower.equals("cari di halaman")
+                || lower.equals("pertanyaan ini wajib diisi")
+                || lower.equals("batalkan pilihan")
+                || lower.equals("kirim")
+                || lower.equals("kosongkan formulir");
     }
 
     public static boolean performAutoAnswer(String aiAnswer) {
@@ -223,54 +267,4 @@ public class ScreenReaderService extends AccessibilityService {
         }
         return null;
     }
-
-    private static void collectNodesBelowTopAndUnderIme(
-            AccessibilityNodeInfo node,
-            int viewportTop,
-            int screenHeight,
-            List<String> out
-    ) {
-        if (node == null) return;
-
-        Rect bounds = new Rect();
-        node.getBoundsInScreen(bounds);
-
-        // 1. Buang node yang sudah tergulir di atas tepi atas WebView/ScrollView
-        if (bounds.bottom <= viewportTop) {
-            return;
-        }
-
-        // 2. Buang node yang berada di luar batas bawah layar fisik
-        //    (node yang tertutup keyboard memiliki bounds.top < screenHeight, jadi TETAP DIAMBIL)
-        if (bounds.top >= screenHeight) {
-            return;
-        }
-
-        // Ambil teks tanpa mengecek isVisibleToUser() agar elemen di balik keyboard tetap terbaca
-        if (bounds.height() > 0 && bounds.width() > 0) {
-            CharSequence text = node.getText();
-            CharSequence desc = node.getContentDescription();
-
-            if (text != null) {
-                String t = text.toString().trim();
-                if (!t.isEmpty() && !out.contains(t)) {
-                    out.add(t);
-                }
-            }
-            if (desc != null) {
-                String d = desc.toString().trim();
-                if (!d.isEmpty() && !out.contains(d)) {
-                    out.add(d);
-                }
-            }
-        }
-
-        int count = node.getChildCount();
-        for (int i = 0; i < count; i++) {
-            AccessibilityNodeInfo child = node.getChild(i);
-            if (child != null) {
-                collectNodesBelowTopAndUnderIme(child, viewportTop, screenHeight, out);
-            }
-        }
-    }
-            }
+                    }
