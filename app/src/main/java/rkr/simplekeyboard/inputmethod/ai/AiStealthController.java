@@ -65,7 +65,7 @@ public class AiStealthController {
         topRow.setGravity(Gravity.TOP);
 
         promptPreview = new TextView(ctx);
-        promptPreview.setHint("Ketik teks/soal panjang di sini atau tekan Scan Soal...");
+        promptPreview.setHint("Ketik prompt/pencarian di sini atau tekan Scan Soal...");
         promptPreview.setTextColor(Color.parseColor("#F8FAFC"));
         promptPreview.setHintTextColor(Color.parseColor("#94A3B8"));
         promptPreview.setBackgroundColor(Color.parseColor("#1E293B"));
@@ -106,7 +106,12 @@ public class AiStealthController {
         Button clearBtn = makeSmallButton(ctx, "Clear", "#7F1D1D");
         clearBtn.setOnClickListener(v -> {
             aiPromptBuffer.setLength(0);
+            lastScannedScreenText = "";
+            aiOutputBuffer.setLength(0);
             promptPreview.setText("");
+            outputView.setText("");
+            outputView.setVisibility(View.GONE);
+            bottomActionRow.setVisibility(View.GONE);
         });
         actionsRow.addView(clearBtn);
 
@@ -328,11 +333,12 @@ public class AiStealthController {
             promptPreview.setHint(statusLabel);
         }
         outputView.setVisibility(View.VISIBLE);
-        outputView.setText("Memindai & memverifikasi dengan Gemini 2.5 Flash...");
+        outputView.setText("Memindai & memverifikasi dengan Gemini 3 Flash...");
         bottomActionRow.setVisibility(View.GONE);
 
         String trimmedScreen = rawScreenText.length() > 12000 ? rawScreenText.substring(0, 12000) : rawScreenText;
         List<String> detectedNums = extractDetectedQuestionNumbers(trimmedScreen);
+
         String numberLockRule = detectedNums.isEmpty()
                 ? "- WAJIB gunakan nomor soal asli yang tertulis di depan setiap soal.\n"
                 : "- NOMOR SOAL DI LAYAR: " + String.join(", ", detectedNums) + ". Jawab HANYA nomor soal yang muncul lengkap dengan pilihannya di layar!\n";
@@ -420,7 +426,7 @@ public class AiStealthController {
         return answerText;
     }
 
-        private String cleanAiAnswer(String rawResponse) {
+    private String cleanAiAnswer(String rawResponse) {
         if (rawResponse == null) return "";
         String cleaned = rawResponse
                 .replaceAll("(?s)<think>.*?</think>", "")
@@ -432,7 +438,13 @@ public class AiStealthController {
             String t = line.trim();
             if (t.isEmpty()) continue;
             String lower = t.toLowerCase();
-            if (lower.startsWith("berikut ") || lower.startsWith("jawaban yang benar") || lower.startsWith("tentu") || lower.startsWith("jawaban final") || lower.startsWith("we need ")) {
+            if (lower.startsWith("berikut ")
+                    || lower.startsWith("jawaban yang benar")
+                    || lower.startsWith("tentu")
+                    || lower.startsWith("jawaban final")
+                    || lower.startsWith("we need ")
+                    || lower.startsWith("(note:")
+                    || lower.startsWith("let's re-read")) {
                 continue;
             }
             if (sb.length() > 0) sb.append("\n");
@@ -444,16 +456,18 @@ public class AiStealthController {
     private void runNormalAction(String action) {
         String editorText = readHostEditorText();
         String combinedPrompt = aiPromptBuffer.toString().trim();
-        if ("ask".equals(action) && !lastScannedScreenText.isEmpty() && !combinedPrompt.isEmpty()) {
-            startProgressiveVerifiedSolve(lastScannedScreenText, "[Gabungan Layar + Ketikan]");
+
+        // Hanya gunakan scan layar jika prompt kosong dan tombol Send ditekan setelah Scan
+        if ("ask".equals(action) && combinedPrompt.isEmpty() && !lastScannedScreenText.isEmpty()) {
+            startProgressiveVerifiedSolve(lastScannedScreenText, "[Scan Layar]");
             return;
         }
+
         aiOutputBuffer.setLength(0);
         isRequestRunning = true;
         outputView.setVisibility(View.VISIBLE);
         outputView.setText("Thinking...");
         bottomActionRow.setVisibility(View.GONE);
-
         geminiClient.streamAction(combinedPrompt, editorText, action, new GeminiImeClient.StreamCallback() {
             @Override public void onToken(String chunk) {
                 if ("Thinking...".equals(outputView.getText().toString())) outputView.setText("");
@@ -504,4 +518,4 @@ public class AiStealthController {
     private int dp(Context ctx, int value) {
         return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, ctx.getResources().getDisplayMetrics());
     }
-}
+                                   }
