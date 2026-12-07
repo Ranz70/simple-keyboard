@@ -18,11 +18,12 @@ android {
         def cfAccountId = System.getenv("CF_ACCOUNT_ID") ?: ""
         def cfApiToken = System.getenv("CF_API_TOKEN") ?: ""
 
-        buildConfigField "String", "GROQ_API_KEY", "\"${groqApiKey}\""
-        buildConfigField "String", "OPENROUTER_API_KEY", "\"${openrouterApiKey}\""
-        buildConfigField "String", "CF_ACCOUNT_ID", "\"${cfAccountId}\""
-        buildConfigField "String", "CF_API_TOKEN", "\"${cfApiToken}\""
-    }
+        buildConfigField "String", "GROQ_API_KEY", "\"${System.getenv('GROQ_API_KEY') ?: ''}\""
+        buildConfigField "String", "GEMINI_API_KEY", "\"${System.getenv('GEMINI_API_KEY') ?: ''}\""
+        buildConfigField "String", "CF_ACCOUNT_ID", "\"${System.getenv('CF_ACCOUNT_ID') ?: ''}\""
+        buildConfigField "String", "CF_API_TOKEN", "\"${System.getenv('CF_API_TOKEN') ?: ''}\""
+        buildConfigField "String", "OPENROUTER_API_KEY", "\"${System.getenv('OPENROUTER_API_KEY') ?: ''}\""
+
     buildTypes {
         release {
             minifyEnabled true
