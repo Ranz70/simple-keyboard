@@ -331,7 +331,7 @@ public class AiStealthController {
         outputView.setText("Memindai & memverifikasi dengan Gemini 2.5 Flash...");
         bottomActionRow.setVisibility(View.GONE);
 
-        String trimmedScreen = rawScreenText.length() > 7500 ? rawScreenText.substring(0, 7500) : rawScreenText;
+        String trimmedScreen = rawScreenText.length() > 12000 ? rawScreenText.substring(0, 12000) : rawScreenText;
         List<String> detectedNums = extractDetectedQuestionNumbers(trimmedScreen);
         String numberLockRule = detectedNums.isEmpty()
                 ? "- WAJIB gunakan nomor soal asli yang tertulis di depan setiap soal.\n"
@@ -340,6 +340,7 @@ public class AiStealthController {
         String extraNote = aiPromptBuffer.length() > 0 ? ("\nKeterangan Tambahan:\n" + aiPromptBuffer.toString() + "\n") : "";
 
         String formatRules = numberLockRule
+                + "- Baca seluruh teks cerita/wacana di atas soal dengan teliti, lalu jawab HANYA maksimal 2 soal yang tertangkap di bawah ini.\n"
                 + "- DILARANG menulis penjelasan, alasan, langkah perhitungan, tag XML, atau kalimat pembuka.\n"
                 + "- Petakan bentuk elemen UI soal ke format jawaban berikut:\n"
                 + "  1. [TIPE: BULAT / PG-BENAR-SALAH] -> Format: Nomor. Huruf. Teks jawaban (contoh: 4. C. Yaumul Hisab atau 11. Benar)\n"
