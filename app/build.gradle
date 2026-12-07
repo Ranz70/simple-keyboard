@@ -4,7 +4,7 @@ plugins {
 
 android {
     namespace 'rkr.simplekeyboard.inputmethod'
-    compileSdk 34
+    compileSdk 36
 
     buildFeatures {
         buildConfig true
@@ -13,7 +13,7 @@ android {
     defaultConfig {
         applicationId "rkr.simplekeyboard.inputmethod"
         minSdk 24
-        targetSdk 34
+        targetSdk 36
         versionCode 149
         versionName "6.8"
 
