@@ -328,37 +328,33 @@ public class AiStealthController {
             promptPreview.setHint(statusLabel);
         }
         outputView.setVisibility(View.VISIBLE);
-        outputView.setText("Tahap 1: AI 8B memindai -> Tahap 2: Gemini/70B mengaudit...");
+        outputView.setText("Memindai & memverifikasi dengan Gemini 2.5 Flash...");
         bottomActionRow.setVisibility(View.GONE);
 
-        String trimmedScreen = rawScreenText.length() > 9500 ? rawScreenText.substring(0, 9500) : rawScreenText;
+        String trimmedScreen = rawScreenText.length() > 7500 ? rawScreenText.substring(0, 7500) : rawScreenText;
         List<String> detectedNums = extractDetectedQuestionNumbers(trimmedScreen);
         String numberLockRule = detectedNums.isEmpty()
-                ? "- WAJIB gunakan nomor soal asli yang tertulis di depan setiap soal (JANGAN ubah menjadi 1, 2, 3 jika soal dimulai dari nomor lain).\n"
-                : "- DAFTAR NOMOR SOAL YANG TERDETEKSI: " + String.join(", ", detectedNums) + ". Wajib gunakan nomor asli tersebut!\n";
+                ? "- WAJIB gunakan nomor soal asli yang tertulis di depan setiap soal.\n"
+                : "- NOMOR SOAL DI LAYAR: " + String.join(", ", detectedNums) + ". Jawab HANYA nomor soal yang muncul lengkap dengan pilihannya di layar!\n";
 
-        String extraNote = aiPromptBuffer.length() > 0 ? ("\nKeterangan Tambahan Pengguna:\n" + aiPromptBuffer.toString() + "\n") : "";
+        String extraNote = aiPromptBuffer.length() > 0 ? ("\nKeterangan Tambahan:\n" + aiPromptBuffer.toString() + "\n") : "";
 
         String formatRules = numberLockRule
-                + "- DILARANG menulis kalimat pembuka seperti 'Berikut adalah...' atau 'Jawaban:'.\n"
-                + "- Petakan bentuk elemen UI soal ke jenis soal & format penulisan WAJIB berikut:\n"
-                + "  1. [TIPE: BULAT / PG-BENAR-SALAH] -> Pilihan Ganda (1 jawaban) atau Benar/Salah:\n"
-                + "     Format: Nomor. Huruf. Teks jawaban (contoh: 4. C. Yaumul Hisab atau 5. Benar)\n"
-                + "  2. [TIPE: KOTAK CENTANG / PGK] -> Pilihan Ganda Kompleks:\n"
-                + "     * ANALISIS MENDALAM: Periksa setiap opsi satu per satu! Jumlah jawaban benar bisa KURANG dari 2 (hanya 1), TEPAT 2, atau LEBIH dari 2 (3 atau 4 opsi benar).\n"
-                + "     * FORMAT PENULISAN PGK WAJIB BERTINGKAT SEPERTI CONTOH INI:\n"
-                + "       1A\n"
-                + "       -D\n"
-                + "       (atau jika tanpa huruf opsi: 2C lalu baris bawahnya -AUDITORI, masing-masing opsi tambahan diawali tanda minus '-' di baris baru tanpa spasi setelah minus!)\n"
-                + "  3. [TIPE: PARAGRAF / ISIAN-URAIAN] -> Isian panjang atau Uraian/Esai:\n"
-                + "     Format: Nomor. Jawaban uraian inti yang padat, jelas, dan akurat\n"
-                + "  4. [TIPE: JAWABAN SINGKAT / ISIAN] -> Isian singkat:\n"
-                + "     Format: Nomor. Jawaban singkat dan tepat\n"
-                + "  5. Soal Menjodohkan -> WAJIB berikan minimal 2 pasangan jawaban yang tepat (contoh: 7. 1) Premis A -> Pasangan X | 2) Premis B -> Pasangan Y)\n";
+                + "- DILARANG menulis penjelasan, alasan, langkah perhitungan, tag XML, atau kalimat pembuka.\n"
+                + "- Petakan bentuk elemen UI soal ke format jawaban berikut:\n"
+                + "  1. [TIPE: BULAT / PG-BENAR-SALAH] -> Format: Nomor. Huruf. Teks jawaban (contoh: 4. C. Yaumul Hisab atau 11. Benar)\n"
+                + "  2. [TIPE: KOTAK CENTANG / PGK] -> Pilihan Ganda Kompleks (jumlah jawaban benar bisa 1, tepat 2, atau lebih dari 2):\n"
+                + "     FORMAT BERTINGKAT WAJIB:\n"
+                + "     1A\n"
+                + "     -D\n"
+                + "     (atau jika tanpa huruf opsi: 6. Pernyataan 1 lalu baris bawahnya -Pernyataan 3, tiap opsi tambahan diawali '-' di baris baru)\n"
+                + "  3. [TIPE: PARAGRAF / ISIAN-URAIAN] -> Format: Nomor. Jawaban uraian inti yang padat dan akurat\n"
+                + "  4. [TIPE: JAWABAN SINGKAT / ISIAN] -> Format: Nomor. Jawaban singkat tepat\n"
+                + "  5. Soal Menjodohkan -> Minimal 2 pasangan (contoh: 7. 1) Premis A -> Pasangan X | 2) Premis B -> Pasangan Y)\n";
 
-        String fullPrompt = "Kerjakan SEMUA soal (tulisan maupun gambar) di bawah ini dengan ketelitian 100%.\n"
-                + "Pertama tulis analisis tiap soal (khusus PGK uji semua opsi apakah benar <2, =2, atau >2) di dalam <analisis>...</analisis>, lalu tulis JAWABAN FINAL setelah </analisis>.\n\n"
-                + "ATURAN FORMAT:\n" + formatRules + extraNote + "\n"
+        String fullPrompt = "Jawab soal di layar berikut dalam Bahasa Indonesia dengan akurasi 100%.\n"
+                + "LANGSUNG tulis jawaban akhirnya saja sesuai aturan format di bawah ini (TANPA penjelasan):\n\n"
+                + formatRules + extraNote + "\n"
                 + "Data Soal Layar:\n" + trimmedScreen;
 
         geminiClient.solveWithProgressiveVerification(fullPrompt, formatRules, new GeminiImeClient.StreamCallback() {
@@ -428,13 +424,14 @@ public class AiStealthController {
         String cleaned = rawResponse
                 .replaceAll("(?s)<think>.*?</think>", "")
                 .replaceAll("(?s)<analisis>.*?</analisis>", "")
+                .replaceAll("(?i)</?(think|analisis)>", "")
                 .trim();
         StringBuilder sb = new StringBuilder();
         for (String line : cleaned.split("\\r?\\n")) {
             String t = line.trim();
             if (t.isEmpty()) continue;
             String lower = t.toLowerCase();
-            if (lower.startsWith("berikut ") || lower.startsWith("jawaban yang benar") || lower.startsWith("tentu") || lower.startsWith("jawaban final")) {
+            if (lower.startsWith("berikut ") || lower.startsWith("jawaban yang benar") || lower.startsWith("tentu") || lower.startsWith("jawaban final") || lower.startsWith("we need ")) {
                 continue;
             }
             if (sb.length() > 0) sb.append("\n");
