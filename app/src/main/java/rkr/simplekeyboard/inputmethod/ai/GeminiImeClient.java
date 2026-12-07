@@ -39,7 +39,7 @@ public class GeminiImeClient {
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
-    private volatile String lastUsageStatus = "Verifikasi Berantai 8B -> 70B Siap";
+    private volatile String lastUsageStatus = "Verifikasi Berantai 8B -> Gemini/70B Siap";
 
     public interface StreamCallback {
         void onToken(String chunk);
@@ -53,7 +53,6 @@ public class GeminiImeClient {
         return lastUsageStatus;
     }
 
-    // Daftar AI terurut dari paling ringan/cepat (8B) menuju paling pintar (70B / OpenRouter)
     private List<ProviderTarget> buildOrderedTargets() {
         List<ProviderTarget> targets = new ArrayList<>();
 
@@ -61,11 +60,12 @@ public class GeminiImeClient {
         String cfAccountId = safeTrim(BuildConfig.CF_ACCOUNT_ID);
         String cfToken = safeTrim(BuildConfig.CF_API_TOKEN);
         String openrouterKey = safeTrim(BuildConfig.OPENROUTER_API_KEY);
+        String geminiKey = safeTrim(BuildConfig.GEMINI_API_KEY);
         String cfUrl = (!cfAccountId.isEmpty() && !cfToken.isEmpty())
                 ? "https://api.cloudflare.com/client/v4/accounts/" + cfAccountId + "/ai/v1/chat/completions"
                 : "";
 
-        // Tier 1: AI Paling Ringan / Cepat (Penyusun Draf Awal)
+        // Tier 1: AI Paling Ringan (Penyusun Draf Awal)
         if (!groqKey.isEmpty()) {
             targets.add(new ProviderTarget(
                     "Groq 8B",
@@ -85,7 +85,16 @@ public class GeminiImeClient {
             ));
         }
 
-        // Tier 2: AI Paling Pintar (Auditor & Korektor Akhir)
+        // Tier 2: AI Paling Pintar (Auditor & Korektor Akhir: Gemini 2.5 Flash -> 70B -> OpenRouter)
+        if (!geminiKey.isEmpty()) {
+            targets.add(new ProviderTarget(
+                    "Gemini 2.5 Flash",
+                    "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+                    geminiKey,
+                    "gemini-2.5-flash",
+                    true
+            ));
+        }
         if (!groqKey.isEmpty()) {
             targets.add(new ProviderTarget(
                     "Groq 70B",
@@ -117,10 +126,6 @@ public class GeminiImeClient {
         return targets;
     }
 
-    /**
-     * Eksekusi berantai: AI paling bodoh/ringan (8B) menjawab lebih dulu,
-     * lalu hasilnya dikirim ke AI paling pintar (70B) untuk diaudit dan diperbaiki.
-     */
     public void solveWithProgressiveVerification(String initialPrompt, String formatRules, StreamCallback callback) {
         executor.execute(() -> {
             long startMs = System.currentTimeMillis();
@@ -142,7 +147,6 @@ public class GeminiImeClient {
             String draftAnswer = "";
             String draftUsedName = "";
 
-            // TAHAP 1: Minta draf dari AI teringan (8B)
             for (ProviderTarget draftTarget : draftModels) {
                 String res = executeSingleSync(draftTarget, systemInstruction, initialPrompt);
                 if (res != null && !res.trim().isEmpty()) {
@@ -152,7 +156,6 @@ public class GeminiImeClient {
                 }
             }
 
-            // TAHAP 2: Kirim draf tersebut ke AI terpintar (70B) untuk diverifikasi & diperbaiki
             String finalAnswer = "";
             String smartUsedName = "";
             String lastErr = "Gagal menghubungi AI korektor";
@@ -214,14 +217,14 @@ public class GeminiImeClient {
             body.put("model", target.model);
             body.put("messages", messages);
             body.put("temperature", 0.0);
-            body.put("max_tokens", 1300);
+            body.put("max_tokens", 1400);
             body.put("stream", false);
 
             URL url = new URL(target.endpoint);
             conn = (HttpURLConnection) url.openConnection();
             conn.setRequestMethod("POST");
             conn.setConnectTimeout(4500);
-            conn.setReadTimeout(14000);
+            conn.setReadTimeout(15000);
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
             conn.setRequestProperty("Authorization", "Bearer " + target.apiKey);
@@ -261,8 +264,13 @@ public class GeminiImeClient {
                 postError(callback, "Belum ada API Key.");
                 return;
             }
-            // Untuk aksi cepat non-soal, pakai model terpintar yang tersedia
-            ProviderTarget best = targets.get(targets.size() - 1);
+            ProviderTarget best = targets.get(0);
+            for (ProviderTarget t : targets) {
+                if (t.isSmartTier) {
+                    best = t;
+                    break;
+                }
+            }
             String sys = buildSystemInstruction(action);
             String usr = buildUserMessage(action, prompt, editorText);
             String res = executeSingleSync(best, sys, usr);
@@ -314,4 +322,4 @@ public class GeminiImeClient {
     }
 
     private void postError(StreamCallback cb, String msg) { mainHandler.post(() -> cb.onError(msg)); }
-    }
+}
