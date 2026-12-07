@@ -301,14 +301,14 @@ public class AiStealthController {
             return;
         }
         lastScannedScreenText = screenText;
-        startProgressiveVerifiedSolve(screenText, "[Scan & Verifikasi 8B->70B]");
+        startProgressiveVerifiedSolve(screenText, "[Scan & Verifikasi 8B->Gemini]");
     }
 
     private void manuallyReverifyAnswer() {
         if (isRequestRunning) return;
         String contextSource = !lastScannedScreenText.isEmpty() ? lastScannedScreenText : aiPromptBuffer.toString();
         if (contextSource.isEmpty()) return;
-        startProgressiveVerifiedSolve(contextSource, "[Cek Ulang 8B->70B]");
+        startProgressiveVerifiedSolve(contextSource, "[Cek Ulang 8B->Gemini]");
     }
 
     private List<String> extractDetectedQuestionNumbers(String text) {
@@ -328,7 +328,7 @@ public class AiStealthController {
             promptPreview.setHint(statusLabel);
         }
         outputView.setVisibility(View.VISIBLE);
-        outputView.setText("Tahap 1: AI 8B memindai -> Tahap 2: AI 70B mengaudit...");
+        outputView.setText("Tahap 1: AI 8B memindai -> Tahap 2: Gemini/70B mengaudit...");
         bottomActionRow.setVisibility(View.GONE);
 
         String trimmedScreen = rawScreenText.length() > 9500 ? rawScreenText.substring(0, 9500) : rawScreenText;
@@ -390,7 +390,6 @@ public class AiStealthController {
         }
         String[] lines = answerText.split("\\r?\\n");
         List<Integer> primaryAnswerLines = new ArrayList<>();
-        // Cocokkan baris utama soal seperti "1. C..." atau "1A" (abaikan sub-baris PGK yang diawali "-")
         Pattern primaryLinePattern = Pattern.compile("^(\\d{1,3})(?:\\s*[.):\\-]\\s*(.*)|([A-Za-z].*))$");
 
         for (int i = 0; i < lines.length; i++) {
