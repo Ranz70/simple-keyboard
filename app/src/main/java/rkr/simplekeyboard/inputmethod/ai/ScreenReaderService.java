@@ -19,6 +19,7 @@ public class ScreenReaderService extends AccessibilityService {
         void onScreenContentChanged();
     }
 
+    private static final int MAX_QUESTIONS_PER_SCAN = 2;
     private static final Pattern QUESTION_NUM_PATTERN = Pattern.compile("^(?:soal\\s*|no\\.?\\s*)?(\\d{1,3})\\s*[.):\\-]\\s*(.*)$", Pattern.CASE_INSENSITIVE);
     private static ScreenReaderService instance;
     private static ScreenChangeListener listener;
@@ -80,7 +81,7 @@ public class ScreenReaderService extends AccessibilityService {
                         Rect imeBounds = new Rect();
                         win.getBoundsInScreen(imeBounds);
                         if (imeBounds.top > 150) {
-                            screenBottomY = Math.min(screenBottomY, imeBounds.top + (int) (40 * dm.density));
+                            screenBottomY = Math.min(screenBottomY, imeBounds.top + (int) (60 * dm.density));
                         }
                     }
                 }
@@ -98,7 +99,8 @@ public class ScreenReaderService extends AccessibilityService {
                             root.refresh();
                             int viewportTop = findScrollContainerTop(root, defaultTopY);
                             String[] lastTypeTag = new String[]{""};
-                            collectVisibleNodes(root, viewportTop, screenBottomY, lastTypeTag, lines);
+                            int[] questionCount = new int[]{0};
+                            collectVisibleNodes(root, viewportTop, screenBottomY, lastTypeTag, questionCount, lines);
                         }
                     }
                 }
@@ -113,7 +115,8 @@ public class ScreenReaderService extends AccessibilityService {
                     activeRoot.refresh();
                     int viewportTop = findScrollContainerTop(activeRoot, defaultTopY);
                     String[] lastTypeTag = new String[]{""};
-                    collectVisibleNodes(activeRoot, viewportTop, screenBottomY, lastTypeTag, lines);
+                    int[] questionCount = new int[]{0};
+                    collectVisibleNodes(activeRoot, viewportTop, screenBottomY, lastTypeTag, questionCount, lines);
                 }
             }
         }
@@ -170,14 +173,16 @@ public class ScreenReaderService extends AccessibilityService {
         return "";
     }
 
-    private static void collectVisibleNodes(
+    private static boolean collectVisibleNodes(
             AccessibilityNodeInfo node,
             int viewportTop,
             int viewportBottom,
             String[] lastTypeTag,
+            int[] questionCount,
             List<String> out
     ) {
-        if (node == null) return;
+        if (node == null) return false;
+        if (questionCount[0] > MAX_QUESTIONS_PER_SCAN) return true;
 
         Rect bounds = new Rect();
         node.getBoundsInScreen(bounds);
@@ -196,18 +201,24 @@ public class ScreenReaderService extends AccessibilityService {
             String tooltipStr = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && node.getTooltipText() != null)
                     ? node.getTooltipText().toString().trim() : "";
 
+            if (!textStr.isEmpty() && !isNoiseUiText(textStr)) {
+                if (addFormattedLine(out, textStr, lastTypeTag, questionCount)) {
+                    return true;
+                }
+            }
             if (!uiTypeTag.isEmpty() && !uiTypeTag.equals(lastTypeTag[0])) {
                 lastTypeTag[0] = uiTypeTag;
                 out.add(uiTypeTag);
             }
-            if (!textStr.isEmpty() && !isNoiseUiText(textStr)) {
-                addFormattedLine(out, textStr, lastTypeTag);
-            }
             if (!descStr.isEmpty() && !descStr.equals(textStr) && !isNoiseUiText(descStr)) {
-                addFormattedLine(out, isImg ? "[Gambar Soal]: " + descStr : descStr, lastTypeTag);
+                if (addFormattedLine(out, isImg ? "[Gambar Soal]: " + descStr : descStr, lastTypeTag, questionCount)) {
+                    return true;
+                }
             }
             if (!tooltipStr.isEmpty() && !tooltipStr.equals(textStr) && !tooltipStr.equals(descStr) && !isNoiseUiText(tooltipStr)) {
-                addFormattedLine(out, "[Keterangan Gambar]: " + tooltipStr, lastTypeTag);
+                if (addFormattedLine(out, "[Keterangan Gambar]: " + tooltipStr, lastTypeTag, questionCount)) {
+                    return true;
+                }
             }
         }
 
@@ -215,14 +226,21 @@ public class ScreenReaderService extends AccessibilityService {
         for (int i = 0; i < count; i++) {
             AccessibilityNodeInfo child = node.getChild(i);
             if (child != null) {
-                collectVisibleNodes(child, viewportTop, viewportBottom, lastTypeTag, out);
+                if (collectVisibleNodes(child, viewportTop, viewportBottom, lastTypeTag, questionCount, out)) {
+                    return true;
+                }
             }
         }
+        return false;
     }
 
-    private static void addFormattedLine(List<String> out, String rawLine, String[] lastTypeTag) {
+    private static boolean addFormattedLine(List<String> out, String rawLine, String[] lastTypeTag, int[] questionCount) {
         Matcher m = QUESTION_NUM_PATTERN.matcher(rawLine);
         if (m.matches()) {
+            questionCount[0]++;
+            if (questionCount[0] > MAX_QUESTIONS_PER_SCAN) {
+                return true;
+            }
             String qNum = m.group(1);
             String rest = m.group(2) != null ? m.group(2).trim() : "";
             lastTypeTag[0] = "";
@@ -230,6 +248,7 @@ public class ScreenReaderService extends AccessibilityService {
         } else {
             out.add(rawLine);
         }
+        return false;
     }
 
     private static boolean isNoiseUiText(String s) {
