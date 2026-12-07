@@ -427,7 +427,7 @@ public class AiStealthController {
         return sb.length() > 0 ? sb.toString() : cleaned;
     }
 
-    private void runNormalAction(String action) {
+        private void runNormalAction(String action) {
         String editorText = readHostEditorText();
         String combinedPrompt = aiPromptBuffer.toString().trim();
         if ("ask".equals(action) && !lastScannedScreenText.isEmpty() && !combinedPrompt.isEmpty()) {
@@ -437,4 +437,57 @@ public class AiStealthController {
         aiOutputBuffer.setLength(0);
         isRequestRunning = true;
         outputView.setVisibility(View.VISIBLE);
-        outputView.setTe
+        outputView.setText("Thinking...");
+        bottomActionRow.setVisibility(View.GONE);
+
+        geminiClient.streamAction(combinedPrompt, editorText, action, new GeminiImeClient.StreamCallback() {
+            @Override public void onToken(String chunk) {
+                if ("Thinking...".equals(outputView.getText().toString())) outputView.setText("");
+                aiOutputBuffer.append(chunk);
+                outputView.setText(aiOutputBuffer.toString());
+            }
+            @Override public void onComplete(String fullText) {
+                isRequestRunning = false;
+                updateUsageBanner();
+                bottomActionRow.setVisibility(fullText.isEmpty() ? View.GONE : View.VISIBLE);
+            }
+            @Override public void onError(String msg) {
+                isRequestRunning = false;
+                updateUsageBanner();
+                outputView.setText("Error: " + msg);
+            }
+        });
+    }
+
+    private String readHostEditorText() {
+        InputConnection ic = ime.getCurrentInputConnection();
+        if (ic == null) return "";
+        ExtractedText et = ic.getExtractedText(new ExtractedTextRequest(), 0);
+        return et != null && et.text != null ? et.text.toString() : "";
+    }
+
+    private void addActionButton(Context ctx, LinearLayout parent, String label, String action) {
+        Button btn = makeSmallButton(ctx, label, "#1E293B");
+        btn.setOnClickListener(v -> runNormalAction(action));
+        parent.addView(btn);
+    }
+
+    private Button makeSmallButton(Context ctx, String label, String hexBg) {
+        Button b = new Button(ctx);
+        b.setText(label);
+        b.setAllCaps(false);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        b.setTextColor(Color.WHITE);
+        b.setBackgroundColor(Color.parseColor(hexBg));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, dp(ctx, 32));
+        lp.setMarginStart(dp(ctx, 5));
+        b.setLayoutParams(lp);
+        int hp = dp(ctx, 9);
+        b.setPadding(hp, 0, hp, 0);
+        return b;
+    }
+
+    private int dp(Context ctx, int value) {
+        return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, ctx.getResources().getDisplayMetrics());
+    }
+}
