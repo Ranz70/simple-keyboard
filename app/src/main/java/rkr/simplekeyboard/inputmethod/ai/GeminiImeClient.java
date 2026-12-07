@@ -14,13 +14,20 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 import rkr.simplekeyboard.inputmethod.BuildConfig;
 
 public class GeminiImeClient {
+    private static final String GITHUB_OWNER = "hamzahwardoyo-cmd";
+    private static final String GITHUB_REPO = "simple-keyboard";
+    private static final String GITHUB_BRANCH = "master";
+
     private static class ProviderTarget {
         final String name;
         final String endpoint;
@@ -49,8 +56,20 @@ public class GeminiImeClient {
         }
     }
 
+    private static class ScoredPath {
+        final String path;
+        final int score;
+
+        ScoredPath(String path, int score) {
+            this.path = path;
+            this.score = score;
+        }
+    }
+
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final List<String> cachedRepoTree = new ArrayList<>();
+    private volatile long repoTreeCachedAtMs = 0L;
     private volatile String lastUsageStatus = "Gemini 3 Flash Siap";
 
     public interface StreamCallback {
@@ -186,7 +205,7 @@ public class GeminiImeClient {
             String draftUsedName = "";
 
             for (ProviderTarget draftTarget : draftModels) {
-                AttemptResult res = executeSingleSync(draftTarget, systemInstruction, initialPrompt);
+                AttemptResult res = executeSingleSync(draftTarget, systemInstruction, initialPrompt, false);
                 if (isValidResponse(res.text)) {
                     draftAnswer = res.text.trim();
                     draftUsedName = draftTarget.name;
@@ -208,7 +227,7 @@ public class GeminiImeClient {
 
             List<ProviderTarget> finalPool = !smartModels.isEmpty() ? smartModels : draftModels;
             for (ProviderTarget smartTarget : finalPool) {
-                AttemptResult res = executeSingleSync(smartTarget, systemInstruction, verifyPrompt);
+                AttemptResult res = executeSingleSync(smartTarget, systemInstruction, verifyPrompt, false);
                 if (isValidResponse(res.text)) {
                     finalAnswer = res.text.trim();
                     smartUsedName = smartTarget.name;
@@ -235,11 +254,222 @@ public class GeminiImeClient {
             String chainLabel = (!draftUsedName.isEmpty() && !draftUsedName.equals(smartUsedName))
                     ? (draftUsedName + " -> " + smartUsedName)
                     : smartUsedName;
-            lastUsageStatus = String.format("%.1fdtk | %s", elapsedSec, chainLabel);
+            lastUsageStatus = String.format(Locale.US, "%.1fdtk | %s", elapsedSec, chainLabel);
 
             String outputToReturn = finalAnswer;
             mainHandler.post(() -> callback.onComplete(outputToReturn));
         });
+    }
+
+    public void streamAction(String prompt, String editorText, String action, StreamCallback callback) {
+        executor.execute(() -> {
+            long startMs = System.currentTimeMillis();
+            List<ProviderTarget> allTargets = buildOrderedTargets();
+            if (allTargets.isEmpty()) {
+                postError(callback, "Belum ada API Key.");
+                return;
+            }
+
+            List<ProviderTarget> orderedPool = new ArrayList<>();
+            for (ProviderTarget t : allTargets) {
+                if (t.isSmartTier) orderedPool.add(t);
+            }
+            for (ProviderTarget t : allTargets) {
+                if (!t.isSmartTier) orderedPool.add(t);
+            }
+
+            String sys = buildSystemInstruction(action);
+            String usr = buildUserMessage(action, prompt, editorText);
+
+            boolean isAsk = "ask".equals(action);
+            boolean isRepoQuery = isAsk && shouldSearchGitHubRepo(usr);
+            boolean useWebSearch = isAsk && !isRepoQuery;
+
+            if (isRepoQuery) {
+                String repoContext = fetchGitHubRepoContext(usr);
+                if (!repoContext.isEmpty()) {
+                    sys = "Kamu adalah asisten kode untuk repositori GitHub " + GITHUB_OWNER + "/" + GITHUB_REPO + ". "
+                            + "Jawab singkat, akurat, dan sertakan nama file yang relevan berdasarkan isi file repo di bawah.";
+                    usr = "Pertanyaan user:\n" + usr + "\n\n=== ISI FILE REPO GITHUB ===\n" + repoContext;
+                }
+            }
+
+            AttemptResult success = null;
+            ProviderTarget usedTarget = null;
+            StringBuilder errTrace = new StringBuilder();
+
+            for (ProviderTarget target : orderedPool) {
+                boolean googleSearchFlag = useWebSearch && target.isNativeGemini;
+                AttemptResult res = executeSingleSync(target, sys, usr, googleSearchFlag);
+
+                // Jika google_search gagal pada model/key tertentu, retry sekali tanpa tool
+                if (!isValidResponse(res.text) && googleSearchFlag) {
+                    res = executeSingleSync(target, sys, usr, false);
+                }
+
+                if (isValidResponse(res.text)) {
+                    success = res;
+                    usedTarget = target;
+                    break;
+                }
+                if (errTrace.length() > 0) errTrace.append(" | ");
+                errTrace.append(target.name).append(": ").append(res.errorReason);
+            }
+
+            if (success == null || usedTarget == null) {
+                lastUsageStatus = "Gagal menghubungi AI";
+                postError(callback, "Gagal (" + errTrace + ")");
+                return;
+            }
+
+            double elapsedSec = (System.currentTimeMillis() - startMs) / 1000.0;
+            String modeTag = isRepoQuery ? "RepoSearch" : (useWebSearch && usedTarget.isNativeGemini ? "WebSearch" : usedTarget.name);
+            lastUsageStatus = String.format(Locale.US, "%.1fdtk | %s (%s)", elapsedSec, usedTarget.name, modeTag);
+
+            final String finalOut = success.text;
+            mainHandler.post(() -> {
+                callback.onToken(finalOut);
+                callback.onComplete(finalOut);
+            });
+        });
+    }
+
+    private boolean shouldSearchGitHubRepo(String text) {
+        if (text == null) return false;
+        String lower = text.toLowerCase(Locale.US);
+        return lower.contains("@repo")
+                || lower.contains("/repo")
+                || lower.contains("simple-keyboard")
+                || lower.contains("github")
+                || lower.contains("repo ")
+                || lower.contains("source code")
+                || lower.contains(".java")
+                || lower.contains(".xml")
+                || lower.contains("gradle");
+    }
+
+    private String fetchGitHubRepoContext(String query) {
+        try {
+            long now = System.currentTimeMillis();
+            if (cachedRepoTree.isEmpty() || (now - repoTreeCachedAtMs) > 10 * 60 * 1000L) {
+                String treeUrl = "https://api.github.com/repos/" + GITHUB_OWNER + "/" + GITHUB_REPO
+                        + "/git/trees/" + GITHUB_BRANCH + "?recursive=1";
+                String treeJson = httpGetSimple(treeUrl, 8000);
+                if (!treeJson.isEmpty()) {
+                    JSONObject root = new JSONObject(treeJson);
+                    JSONArray tree = root.optJSONArray("tree");
+                    if (tree != null) {
+                        cachedRepoTree.clear();
+                        for (int i = 0; i < tree.length(); i++) {
+                            JSONObject item = tree.optJSONObject(i);
+                            if (item != null && "blob".equals(item.optString("type"))) {
+                                String path = item.optString("path", "");
+                                if (isTextSourcePath(path)) {
+                                    cachedRepoTree.add(path);
+                                }
+                            }
+                        }
+                        repoTreeCachedAtMs = now;
+                    }
+                }
+            }
+
+            if (cachedRepoTree.isEmpty()) return "";
+
+            String[] rawTokens = query.toLowerCase(Locale.US)
+                    .replaceAll("[^a-z0-9_./-]", " ")
+                    .split("\\s+");
+            List<String> keywords = new ArrayList<>();
+            for (String tok : rawTokens) {
+                if (tok.length() >= 3
+                        && !tok.equals("repo")
+                        && !tok.equals("github")
+                        && !tok.equals("cari")
+                        && !tok.equals("file")
+                        && !tok.equals("yang")
+                        && !tok.equals("dari")) {
+                    keywords.add(tok);
+                }
+            }
+
+            List<ScoredPath> scored = new ArrayList<>();
+            for (String path : cachedRepoTree) {
+                String lowerPath = path.toLowerCase(Locale.US);
+                int score = 0;
+                for (String kw : keywords) {
+                    if (lowerPath.contains(kw)) score += 30;
+                }
+                if (lowerPath.endsWith("readme.md") || lowerPath.endsWith("androidmanifest.xml") || lowerPath.endsWith("build.gradle")) {
+                    score += 5;
+                }
+                if (score > 0) {
+                    scored.add(new ScoredPath(path, score));
+                }
+            }
+
+            Collections.sort(scored, new Comparator<ScoredPath>() {
+                @Override
+                public int compare(ScoredPath a, ScoredPath b) {
+                    return Integer.compare(b.score, a.score);
+                }
+            });
+
+            StringBuilder ctx = new StringBuilder();
+            int maxFiles = Math.min(4, scored.size());
+            if (maxFiles == 0) {
+                // Jika tidak ada nama file yang cocok langsung, kirim daftar file utama
+                ctx.append("Daftar file di repo:\n");
+                int limit = Math.min(40, cachedRepoTree.size());
+                for (int i = 0; i < limit; i++) {
+                    ctx.append("- ").append(cachedRepoTree.get(i)).append("\n");
+                }
+                return ctx.toString();
+            }
+
+            for (int i = 0; i < maxFiles; i++) {
+                String path = scored.get(i).path;
+                String rawUrl = "https://raw.githubusercontent.com/" + GITHUB_OWNER + "/" + GITHUB_REPO
+                        + "/" + GITHUB_BRANCH + "/" + path;
+                String fileBody = httpGetSimple(rawUrl, 6000);
+                if (!fileBody.isEmpty()) {
+                    if (fileBody.length() > 5000) {
+                        fileBody = fileBody.substring(0, 5000) + "\n...(terpotong)";
+                    }
+                    ctx.append("--- FILE: ").append(path).append(" ---\n")
+                            .append(fileBody).append("\n\n");
+                }
+            }
+            return ctx.toString();
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
+    private boolean isTextSourcePath(String path) {
+        String p = path.toLowerCase(Locale.US);
+        return p.endsWith(".java") || p.endsWith(".kt") || p.endsWith(".xml")
+                || p.endsWith(".gradle") || p.endsWith(".md") || p.endsWith(".yml")
+                || p.endsWith(".yaml") || p.endsWith(".json") || p.endsWith(".properties");
+    }
+
+    private String httpGetSimple(String urlStr, int timeoutMs) {
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(urlStr);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(timeoutMs);
+            conn.setReadTimeout(timeoutMs);
+            conn.setRequestProperty("User-Agent", "SimpleKeyboard-AI");
+            int code = conn.getResponseCode();
+            if (code >= 200 && code < 300) {
+                return readStreamWithNewlines(conn.getInputStream());
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+        return "";
     }
 
     private boolean isValidResponse(String s) {
@@ -248,7 +478,7 @@ public class GeminiImeClient {
         return !t.isEmpty() && !"null".equalsIgnoreCase(t);
     }
 
-    private AttemptResult executeSingleSync(ProviderTarget target, String systemText, String userText) {
+    private AttemptResult executeSingleSync(ProviderTarget target, String systemText, String userText, boolean enableGoogleSearch) {
         HttpURLConnection conn = null;
         try {
             JSONObject body = new JSONObject();
@@ -262,6 +492,11 @@ public class GeminiImeClient {
                 genConfig.put("temperature", 0.0);
                 genConfig.put("maxOutputTokens", 2048);
                 body.put("generationConfig", genConfig);
+
+                if (enableGoogleSearch) {
+                    JSONArray tools = new JSONArray().put(new JSONObject().put("google_search", new JSONObject()));
+                    body.put("tools", tools);
+                }
             } else {
                 JSONArray messages = new JSONArray();
                 messages.put(new JSONObject().put("role", "system").put("content", systemText));
@@ -278,7 +513,7 @@ public class GeminiImeClient {
             conn = (HttpURLConnection) url.openConnection();
             conn.setRequestMethod("POST");
             conn.setConnectTimeout(8000);
-            conn.setReadTimeout(20000);
+            conn.setReadTimeout(25000);
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
 
@@ -368,43 +603,12 @@ public class GeminiImeClient {
         return "HTTP " + httpCode;
     }
 
-    public void streamAction(String prompt, String editorText, String action, StreamCallback callback) {
-        executor.execute(() -> {
-            long startMs = System.currentTimeMillis();
-            List<ProviderTarget> targets = buildOrderedTargets();
-            if (targets.isEmpty()) {
-                postError(callback, "Belum ada API Key.");
-                return;
-            }
-            ProviderTarget best = targets.get(0);
-            for (ProviderTarget t : targets) {
-                if (t.isSmartTier) {
-                    best = t;
-                    break;
-                }
-            }
-            String sys = buildSystemInstruction(action);
-            String usr = buildUserMessage(action, prompt, editorText);
-            AttemptResult res = executeSingleSync(best, sys, usr);
-            if (!isValidResponse(res.text)) {
-                postError(callback, "Gagal (" + best.name + ": " + res.errorReason + ")");
-                return;
-            }
-            double elapsedSec = (System.currentTimeMillis() - startMs) / 1000.0;
-            lastUsageStatus = String.format("%.1fdtk | %s", elapsedSec, best.name);
-            mainHandler.post(() -> {
-                callback.onToken(res.text);
-                callback.onComplete(res.text);
-            });
-        });
-    }
-
     private String buildSystemInstruction(String action) {
         String base = "You are a helpful AI assistant inside a mobile keyboard.";
         switch (action) {
             case "grammar": return base + " Fix spelling and grammar. Output ONLY the corrected text.";
             case "formal": return base + " Rewrite in a formal tone. Output ONLY the rewritten text.";
-            case "casual": return base + " Rewrite in a casual tone. Output ONLY the rewritten text.";
+            case "casual": return base + " Rewrite in a casual tone. Output ONLY the casual text.";
             case "translate_en": return base + " Translate into English. Output ONLY the translation.";
             case "reply": return base + " Draft a short reply. Output ONLY the reply.";
             default: return base + " Answer accurately and concisely in Indonesian.";
@@ -433,5 +637,17 @@ public class GeminiImeClient {
         } catch (Exception e) { return ""; }
     }
 
-    private void postError(StreamCallback cb, String msg) { mainHandler.post(() -> cb.onError(msg)); }
+    private String readStreamWithNewlines(InputStream is) {
+        if (is == null) return "";
+        try (BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
+            StringBuilder sb = new StringBuilder();
+            String l;
+            while ((l = br.readLine()) != null) {
+                sb.append(l).append('\n');
             }
+            return sb.toString();
+        } catch (Exception e) { return ""; }
+    }
+
+    private void postError(StreamCallback cb, String msg) { mainHandler.post(() -> cb.onError(msg)); }
+}
