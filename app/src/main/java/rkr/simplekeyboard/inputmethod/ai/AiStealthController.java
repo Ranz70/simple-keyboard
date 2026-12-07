@@ -104,15 +104,7 @@ public class AiStealthController {
         actionsRow.addView(autoToggleBtn);
 
         Button clearBtn = makeSmallButton(ctx, "Clear", "#7F1D1D");
-        clearBtn.setOnClickListener(v -> {
-            aiPromptBuffer.setLength(0);
-            lastScannedScreenText = "";
-            aiOutputBuffer.setLength(0);
-            promptPreview.setText("");
-            outputView.setText("");
-            outputView.setVisibility(View.GONE);
-            bottomActionRow.setVisibility(View.GONE);
-        });
+        clearBtn.setOnClickListener(v -> clearStealthPrompt());
         actionsRow.addView(clearBtn);
 
         Button pasteBtn = makeSmallButton(ctx, "Paste", "#475569");
@@ -171,6 +163,16 @@ public class AiStealthController {
         });
     }
 
+    private void clearStealthPrompt() {
+        aiPromptBuffer.setLength(0);
+        lastScannedScreenText = "";
+        aiOutputBuffer.setLength(0);
+        promptPreview.setText("");
+        outputView.setText("");
+        outputView.setVisibility(View.GONE);
+        bottomActionRow.setVisibility(View.GONE);
+    }
+
     private void updateUsageBanner() { usageStatusView.setText(geminiClient.getLastUsageStatus()); }
 
     private void toggleAutoMode() {
@@ -205,13 +207,7 @@ public class AiStealthController {
         drawer.setVisibility(View.GONE);
         keyboardView.setVisibility(View.VISIBLE);
         if (wipeBuffers) {
-            aiPromptBuffer.setLength(0);
-            aiOutputBuffer.setLength(0);
-            lastScannedScreenText = "";
-            promptPreview.setText("");
-            outputView.setText("");
-            outputView.setVisibility(View.GONE);
-            bottomActionRow.setVisibility(View.GONE);
+            clearStealthPrompt();
         }
         rootContainer.requestLayout();
     }
@@ -518,4 +514,4 @@ public class AiStealthController {
     private int dp(Context ctx, int value) {
         return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, ctx.getResources().getDisplayMetrics());
     }
-                                   }
+            }
