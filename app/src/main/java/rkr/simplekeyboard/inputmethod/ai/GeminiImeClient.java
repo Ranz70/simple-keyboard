@@ -26,18 +26,20 @@ public class GeminiImeClient {
         final String endpoint;
         final String apiKey;
         final String model;
+        final boolean isSmartTier;
 
-        ProviderTarget(String name, String endpoint, String apiKey, String model) {
+        ProviderTarget(String name, String endpoint, String apiKey, String model, boolean isSmartTier) {
             this.name = name;
             this.endpoint = endpoint;
             this.apiKey = apiKey;
             this.model = model;
+            this.isSmartTier = isSmartTier;
         }
     }
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
-    private volatile String lastUsageStatus = "AI 70B Akurat Siap";
+    private volatile String lastUsageStatus = "Verifikasi Berantai 8B -> 70B Siap";
 
     public interface StreamCallback {
         void onToken(String chunk);
@@ -51,199 +53,241 @@ public class GeminiImeClient {
         return lastUsageStatus;
     }
 
-    private List<ProviderTarget> buildAvailableTargets() {
+    // Daftar AI terurut dari paling ringan/cepat (8B) menuju paling pintar (70B / OpenRouter)
+    private List<ProviderTarget> buildOrderedTargets() {
         List<ProviderTarget> targets = new ArrayList<>();
 
-        // 1. Prioritas utama: Groq Llama 3.3 70B Versatile (sangat akurat & cepat ~1-2 detik)
         String groqKey = safeTrim(BuildConfig.GROQ_API_KEY);
+        String cfAccountId = safeTrim(BuildConfig.CF_ACCOUNT_ID);
+        String cfToken = safeTrim(BuildConfig.CF_API_TOKEN);
+        String openrouterKey = safeTrim(BuildConfig.OPENROUTER_API_KEY);
+        String cfUrl = (!cfAccountId.isEmpty() && !cfToken.isEmpty())
+                ? "https://api.cloudflare.com/client/v4/accounts/" + cfAccountId + "/ai/v1/chat/completions"
+                : "";
+
+        // Tier 1: AI Paling Ringan / Cepat (Penyusun Draf Awal)
+        if (!groqKey.isEmpty()) {
+            targets.add(new ProviderTarget(
+                    "Groq 8B",
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    groqKey,
+                    "llama-3.1-8b-instant",
+                    false
+            ));
+        }
+        if (!cfUrl.isEmpty()) {
+            targets.add(new ProviderTarget(
+                    "Cloudflare 8B",
+                    cfUrl,
+                    cfToken,
+                    "@cf/meta/llama-3.1-8b-instruct-fast",
+                    false
+            ));
+        }
+
+        // Tier 2: AI Paling Pintar (Auditor & Korektor Akhir)
         if (!groqKey.isEmpty()) {
             targets.add(new ProviderTarget(
                     "Groq 70B",
                     "https://api.groq.com/openai/v1/chat/completions",
                     groqKey,
-                    "llama-3.3-70b-versatile"
-            ));
-            targets.add(new ProviderTarget(
-                    "Groq 8B",
-                    "https://api.groq.com/openai/v1/chat/completions",
-                    groqKey,
-                    "llama-3.1-8b-instant"
+                    "llama-3.3-70b-versatile",
+                    true
             ));
         }
-
-        // 2. Cadangan utama: Cloudflare Llama 3.3 70B FP8 Fast
-        String cfAccountId = safeTrim(BuildConfig.CF_ACCOUNT_ID);
-        String cfToken = safeTrim(BuildConfig.CF_API_TOKEN);
-        if (!cfAccountId.isEmpty() && !cfToken.isEmpty()) {
-            String cfUrl = "https://api.cloudflare.com/client/v4/accounts/" + cfAccountId + "/ai/v1/chat/completions";
+        if (!cfUrl.isEmpty()) {
             targets.add(new ProviderTarget(
                     "Cloudflare 70B",
                     cfUrl,
                     cfToken,
-                    "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
-            ));
-            targets.add(new ProviderTarget(
-                    "Cloudflare 8B",
-                    cfUrl,
-                    cfToken,
-                    "@cf/meta/llama-3.1-8b-instruct-fast"
+                    "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+                    true
             ));
         }
-
-        // 3. Cadangan ketiga: OpenRouter Free Router
-        String openrouterKey = safeTrim(BuildConfig.OPENROUTER_API_KEY);
         if (!openrouterKey.isEmpty()) {
             targets.add(new ProviderTarget(
                     "OpenRouter",
                     "https://openrouter.ai/api/v1/chat/completions",
                     openrouterKey,
-                    "openrouter/free"
+                    "openrouter/free",
+                    true
             ));
         }
 
         return targets;
     }
 
-    public void streamAction(String prompt, String editorText, String action, StreamCallback callback) {
+    /**
+     * Eksekusi berantai: AI paling bodoh/ringan (8B) menjawab lebih dulu,
+     * lalu hasilnya dikirim ke AI paling pintar (70B) untuk diaudit dan diperbaiki.
+     */
+    public void solveWithProgressiveVerification(String initialPrompt, String formatRules, StreamCallback callback) {
         executor.execute(() -> {
             long startMs = System.currentTimeMillis();
-            List<ProviderTarget> targets = buildAvailableTargets();
-            if (targets.isEmpty()) {
+            List<ProviderTarget> allTargets = buildOrderedTargets();
+            if (allTargets.isEmpty()) {
                 lastUsageStatus = "API Key belum diisi di GitHub Secrets";
-                postError(callback, "Belum ada API Key (GROQ_API_KEY, OPENROUTER_API_KEY, atau CF_API_TOKEN).");
+                postError(callback, "Belum ada API Key yang terpasang.");
                 return;
             }
 
-            String systemText = buildSystemInstruction(action);
-            String userText = buildUserMessage(action, prompt, editorText);
-            String lastError = "Network error";
-            String switchedNote = "";
+            List<ProviderTarget> draftModels = new ArrayList<>();
+            List<ProviderTarget> smartModels = new ArrayList<>();
+            for (ProviderTarget t : allTargets) {
+                if (t.isSmartTier) smartModels.add(t);
+                else draftModels.add(t);
+            }
 
-            for (int i = 0; i < targets.size(); i++) {
-                ProviderTarget target = targets.get(i);
-                StringBuilder fullResponse = new StringBuilder();
-                HttpURLConnection conn = null;
+            String systemInstruction = "Kamu adalah pakar akademik dan korektor ujian yang menjawab dengan akurasi 100% sesuai tipe elemen UI soal.";
+            String draftAnswer = "";
+            String draftUsedName = "";
 
-                try {
-                    JSONArray messages = new JSONArray();
-                    messages.put(new JSONObject().put("role", "system").put("content", systemText));
-                    messages.put(new JSONObject().put("role", "user").put("content", userText));
-
-                    JSONObject body = new JSONObject();
-                    body.put("model", target.model);
-                    body.put("messages", messages);
-                    body.put("temperature", 0.0);
-                    body.put("max_tokens", 1200);
-                    body.put("stream", true);
-
-                    URL url = new URL(target.endpoint);
-                    conn = (HttpURLConnection) url.openConnection();
-                    conn.setRequestMethod("POST");
-                    conn.setConnectTimeout(4000);
-                    conn.setReadTimeout(12000);
-                    conn.setDoOutput(true);
-                    conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-                    conn.setRequestProperty("Authorization", "Bearer " + target.apiKey);
-                    if (target.endpoint.contains("openrouter.ai")) {
-                        conn.setRequestProperty("HTTP-Referer", "https://github.com/ranzship/simple-keyboard");
-                        conn.setRequestProperty("X-Title", "Simple Keyboard AI");
-                    }
-
-                    try (OutputStream os = conn.getOutputStream()) {
-                        os.write(body.toString().getBytes(StandardCharsets.UTF_8));
-                    }
-
-                    int code = conn.getResponseCode();
-                    if (code < 200 || code >= 300) {
-                        String errBody = readStream(conn.getErrorStream());
-                        String reason = (code == 429 || code == 402) ? "Limit" : ("HTTP " + code);
-                        lastError = "[" + target.name + "] " + reason + (errBody.isEmpty() ? "" : ": " + errBody);
-                        if (i < targets.size() - 1) {
-                            switchedNote = " (" + target.name + " " + reason + "->pindah)";
-                            continue;
-                        }
-                        lastUsageStatus = "Semua API Limit/Error";
-                        postError(callback, lastError);
-                        return;
-                    }
-
-                                     String remReq = conn.getHeaderField("x-ratelimit-remaining-requests");
-                    String limReq = conn.getHeaderField("x-ratelimit-limit-requests");
-                    String remTok = conn.getHeaderField("x-ratelimit-remaining-tokens");
-
-                    BufferedReader reader = new BufferedReader(
-                            new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8)
-                    );
-                    String line;
-                    while ((line = reader.readLine()) != null) {
-                        if (line.startsWith("data: ")) {
-                            String jsonStr = line.substring(6).trim();
-                            if (jsonStr.isEmpty() || "[DONE]".equals(jsonStr)) continue;
-                            JSONObject data = new JSONObject(jsonStr);
-                            JSONArray choices = data.optJSONArray("choices");
-                            if (choices == null || choices.length() == 0) continue;
-                            JSONObject delta = choices.optJSONObject(0).optJSONObject("delta");
-                            if (delta == null) continue;
-                            String chunk = delta.optString("content", "");
-                            if (!chunk.isEmpty()) {
-                                fullResponse.append(chunk);
-                                mainHandler.post(() -> callback.onToken(chunk));
-                            }
-                        }
-                    }
-
-                    String finalText = fullResponse.toString().trim();
-                    if (finalText.isEmpty() && i < targets.size() - 1) {
-                        switchedNote = " (" + target.name + " kosong->pindah)";
-                        continue;
-                    }
-
-                    double elapsedSec = (System.currentTimeMillis() - startMs) / 1000.0;
-                    StringBuilder statusSb = new StringBuilder();
-                    statusSb.append(String.format("%.1fdtk", elapsedSec)).append(" | ").append(target.name);
-                    if (remReq != null && !remReq.isEmpty()) {
-                        statusSb.append(" | Req: ").append(remReq);
-                        if (limReq != null && !limReq.isEmpty()) statusSb.append("/").append(limReq);
-                    }
-                    if (remTok != null && !remTok.isEmpty()) {
-                        statusSb.append(" | Tok: ").append(remTok);
-                    }
-                    statusSb.append(switchedNote);
-                    lastUsageStatus = statusSb.toString();
-
-                    mainHandler.post(() -> callback.onComplete(finalText));
-                    return;
-                } catch (Exception e) {
-                    lastError = "[" + target.name + "] " + (e.getMessage() != null ? e.getMessage() : "Timeout");
-                    if (i < targets.size() - 1) {
-                        switchedNote = " (" + target.name + " timeout->pindah)";
-                        continue;
-                    }
-                } finally {
-                    if (conn != null) conn.disconnect();
+            // TAHAP 1: Minta draf dari AI teringan (8B)
+            for (ProviderTarget draftTarget : draftModels) {
+                String res = executeSingleSync(draftTarget, systemInstruction, initialPrompt);
+                if (res != null && !res.trim().isEmpty()) {
+                    draftAnswer = res.trim();
+                    draftUsedName = draftTarget.name;
+                    break;
                 }
             }
 
-            lastUsageStatus = "Semua API gagal dihubungi";
-            postError(callback, lastError);
+            // TAHAP 2: Kirim draf tersebut ke AI terpintar (70B) untuk diverifikasi & diperbaiki
+            String finalAnswer = "";
+            String smartUsedName = "";
+            String lastErr = "Gagal menghubungi AI korektor";
+
+            String verifyPrompt = draftAnswer.isEmpty()
+                    ? initialPrompt
+                    : "Berikut adalah SOAL UJIAN beserta DRAF JAWABAN AWAL dari asisten junior.\n"
+                    + "TUGASMU SEBAGAI AUDITOR AHLI:\n"
+                    + "1. Periksa kebenaran setiap jawaban pada draf awal secara mandiri dari nol.\n"
+                    + "2. Perbaiki SEMUA jawaban yang keliru, kurang tepat, atau salah format!\n"
+                    + "3. Pastikan seluruh aturan format di bawah ini dipatuhi 100%:\n"
+                    + formatRules + "\n\n"
+                    + "=== DATA SOAL ===\n" + initialPrompt + "\n\n"
+                    + "=== DRAF JAWABAN AWAL (" + draftUsedName + ") ===\n" + draftAnswer + "\n\n"
+                    + "Tulis analisis koreksi di dalam <analisis>...</analisis>, lalu tulis JAWABAN FINAL YANG SUDAH DIPERBAIKI setelah </analisis>:";
+
+            List<ProviderTarget> finalPool = !smartModels.isEmpty() ? smartModels : draftModels;
+            for (ProviderTarget smartTarget : finalPool) {
+                String res = executeSingleSync(smartTarget, systemInstruction, verifyPrompt);
+                if (res != null && !res.trim().isEmpty()) {
+                    finalAnswer = res.trim();
+                    smartUsedName = smartTarget.name;
+                    break;
+                } else {
+                    lastErr = "Gagal pada " + smartTarget.name;
+                }
+            }
+
+            if (finalAnswer.isEmpty() && !draftAnswer.isEmpty()) {
+                finalAnswer = draftAnswer;
+                smartUsedName = draftUsedName + " (fallback)";
+            }
+
+            if (finalAnswer.isEmpty()) {
+                lastUsageStatus = "Semua AI gagal merespons";
+                postError(callback, lastErr);
+                return;
+            }
+
+            double elapsedSec = (System.currentTimeMillis() - startMs) / 1000.0;
+            String chainLabel = (!draftUsedName.isEmpty() && !draftUsedName.equals(smartUsedName))
+                    ? (draftUsedName + " -> " + smartUsedName)
+                    : smartUsedName;
+            lastUsageStatus = String.format("%.1fdtk | %s", elapsedSec, chainLabel);
+
+            String outputToReturn = finalAnswer;
+            mainHandler.post(() -> callback.onComplete(outputToReturn));
+        });
+    }
+
+    private String executeSingleSync(ProviderTarget target, String systemText, String userText) {
+        HttpURLConnection conn = null;
+        try {
+            JSONArray messages = new JSONArray();
+            messages.put(new JSONObject().put("role", "system").put("content", systemText));
+            messages.put(new JSONObject().put("role", "user").put("content", userText));
+
+            JSONObject body = new JSONObject();
+            body.put("model", target.model);
+            body.put("messages", messages);
+            body.put("temperature", 0.0);
+            body.put("max_tokens", 1300);
+            body.put("stream", false);
+
+            URL url = new URL(target.endpoint);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(4500);
+            conn.setReadTimeout(14000);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            conn.setRequestProperty("Authorization", "Bearer " + target.apiKey);
+            if (target.endpoint.contains("openrouter.ai")) {
+                conn.setRequestProperty("HTTP-Referer", "https://github.com/ranzship/simple-keyboard");
+                conn.setRequestProperty("X-Title", "Simple Keyboard AI");
+            }
+
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(body.toString().getBytes(StandardCharsets.UTF_8));
+            }
+
+            int code = conn.getResponseCode();
+            if (code < 200 || code >= 300) {
+                return null;
+            }
+
+            String rawJson = readStream(conn.getInputStream());
+            JSONObject obj = new JSONObject(rawJson);
+            JSONArray choices = obj.optJSONArray("choices");
+            if (choices == null || choices.length() == 0) return null;
+            JSONObject msgObj = choices.optJSONObject(0).optJSONObject("message");
+            if (msgObj == null) return null;
+            return msgObj.optString("content", "").trim();
+        } catch (Exception e) {
+            return null;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    public void streamAction(String prompt, String editorText, String action, StreamCallback callback) {
+        executor.execute(() -> {
+            long startMs = System.currentTimeMillis();
+            List<ProviderTarget> targets = buildOrderedTargets();
+            if (targets.isEmpty()) {
+                postError(callback, "Belum ada API Key.");
+                return;
+            }
+            // Untuk aksi cepat non-soal, pakai model terpintar yang tersedia
+            ProviderTarget best = targets.get(targets.size() - 1);
+            String sys = buildSystemInstruction(action);
+            String usr = buildUserMessage(action, prompt, editorText);
+            String res = executeSingleSync(best, sys, usr);
+            if (res == null || res.isEmpty()) {
+                postError(callback, "Gagal memproses teks.");
+                return;
+            }
+            double elapsedSec = (System.currentTimeMillis() - startMs) / 1000.0;
+            lastUsageStatus = String.format("%.1fdtk | %s", elapsedSec, best.name);
+            mainHandler.post(() -> {
+                callback.onToken(res);
+                callback.onComplete(res);
+            });
         });
     }
 
     private String buildSystemInstruction(String action) {
-        String base = "Kamu adalah pakar akademik dan guru ahli semua mata pelajaran di Indonesia yang menjawab soal ujian dengan ketelitian 100%.";
+        String base = "You are a helpful AI assistant inside a mobile keyboard.";
         switch (action) {
-            case "grammar":
-                return base + " Fix spelling and grammar while keeping the original language. Output ONLY the corrected text.";
-            case "formal":
-                return base + " Rewrite in a polite, formal tone in the same language. Output ONLY the rewritten text.";
-            case "casual":
-                return base + " Rewrite in a natural, casual tone in the same language. Output ONLY the rewritten text.";
-            case "translate_en":
-                return base + " Translate accurately into natural English. Output ONLY the translation.";
-            case "reply":
-                return base + " Draft a short, natural reply ready to send. Output ONLY the reply.";
-            default:
-                return base + " Analisis setiap soal dengan teliti terlebih dahulu sebelum menetapkan kunci jawaban akhir.";
+            case "grammar": return base + " Fix spelling and grammar. Output ONLY the corrected text.";
+            case "formal": return base + " Rewrite in a formal tone. Output ONLY the rewritten text.";
+            case "casual": return base + " Rewrite in a casual tone. Output ONLY the rewritten text.";
+            case "translate_en": return base + " Translate into English. Output ONLY the translation.";
+            case "reply": return base + " Draft a short reply. Output ONLY the reply.";
+            default: return base + " Answer accurately and concisely.";
         }
     }
 
@@ -270,4 +314,4 @@ public class GeminiImeClient {
     }
 
     private void postError(StreamCallback cb, String msg) { mainHandler.post(() -> cb.onError(msg)); }
-}
+    }
