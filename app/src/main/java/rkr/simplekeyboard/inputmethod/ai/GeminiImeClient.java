@@ -37,7 +37,7 @@ public class GeminiImeClient {
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
-    private volatile String lastUsageStatus = "AI Turbo Siap (<3 dtk)";
+    private volatile String lastUsageStatus = "AI 70B Akurat Siap";
 
     public interface StreamCallback {
         void onToken(String chunk);
@@ -54,40 +54,43 @@ public class GeminiImeClient {
     private List<ProviderTarget> buildAvailableTargets() {
         List<ProviderTarget> targets = new ArrayList<>();
 
+        // 1. Prioritas utama: Groq Llama 3.3 70B Versatile (sangat akurat & cepat ~1-2 detik)
         String groqKey = safeTrim(BuildConfig.GROQ_API_KEY);
         if (!groqKey.isEmpty()) {
-            targets.add(new ProviderTarget(
-                    "Groq 8B",
-                    "https://api.groq.com/openai/v1/chat/completions",
-                    groqKey,
-                    "llama-3.1-8b-instant"
-            ));
             targets.add(new ProviderTarget(
                     "Groq 70B",
                     "https://api.groq.com/openai/v1/chat/completions",
                     groqKey,
                     "llama-3.3-70b-versatile"
             ));
+            targets.add(new ProviderTarget(
+                    "Groq 8B",
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    groqKey,
+                    "llama-3.1-8b-instant"
+            ));
         }
 
+        // 2. Cadangan utama: Cloudflare Llama 3.3 70B FP8 Fast
         String cfAccountId = safeTrim(BuildConfig.CF_ACCOUNT_ID);
         String cfToken = safeTrim(BuildConfig.CF_API_TOKEN);
         if (!cfAccountId.isEmpty() && !cfToken.isEmpty()) {
             String cfUrl = "https://api.cloudflare.com/client/v4/accounts/" + cfAccountId + "/ai/v1/chat/completions";
-            targets.add(new ProviderTarget(
-                    "Cloudflare 8B",
-                    cfUrl,
-                    cfToken,
-                    "@cf/meta/llama-3.1-8b-instruct-fast"
-            ));
             targets.add(new ProviderTarget(
                     "Cloudflare 70B",
                     cfUrl,
                     cfToken,
                     "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
             ));
+            targets.add(new ProviderTarget(
+                    "Cloudflare 8B",
+                    cfUrl,
+                    cfToken,
+                    "@cf/meta/llama-3.1-8b-instruct-fast"
+            ));
         }
 
+        // 3. Cadangan ketiga: OpenRouter Free Router
         String openrouterKey = safeTrim(BuildConfig.OPENROUTER_API_KEY);
         if (!openrouterKey.isEmpty()) {
             targets.add(new ProviderTarget(
@@ -130,14 +133,14 @@ public class GeminiImeClient {
                     body.put("model", target.model);
                     body.put("messages", messages);
                     body.put("temperature", 0.0);
-                    body.put("max_tokens", 600);
+                    body.put("max_tokens", 1200);
                     body.put("stream", true);
 
                     URL url = new URL(target.endpoint);
                     conn = (HttpURLConnection) url.openConnection();
                     conn.setRequestMethod("POST");
-                    conn.setConnectTimeout(3500);
-                    conn.setReadTimeout(8000);
+                    conn.setConnectTimeout(4000);
+                    conn.setReadTimeout(12000);
                     conn.setDoOutput(true);
                     conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
                     conn.setRequestProperty("Authorization", "Bearer " + target.apiKey);
@@ -164,7 +167,7 @@ public class GeminiImeClient {
                         return;
                     }
 
-                    String remReq = conn.getHeaderField("x-ratelimit-remaining-requests");
+                                     String remReq = conn.getHeaderField("x-ratelimit-remaining-requests");
                     String limReq = conn.getHeaderField("x-ratelimit-limit-requests");
                     String remTok = conn.getHeaderField("x-ratelimit-remaining-tokens");
 
@@ -227,7 +230,7 @@ public class GeminiImeClient {
     }
 
     private String buildSystemInstruction(String action) {
-        String base = "You are an ultra-fast, accurate AI assistant inside a mobile keyboard.";
+        String base = "Kamu adalah pakar akademik dan guru ahli semua mata pelajaran di Indonesia yang menjawab soal ujian dengan ketelitian 100%.";
         switch (action) {
             case "grammar":
                 return base + " Fix spelling and grammar while keeping the original language. Output ONLY the corrected text.";
@@ -240,7 +243,7 @@ public class GeminiImeClient {
             case "reply":
                 return base + " Draft a short, natural reply ready to send. Output ONLY the reply.";
             default:
-                return base + " Answer directly, accurately, and concisely.";
+                return base + " Analisis setiap soal dengan teliti terlebih dahulu sebelum menetapkan kunci jawaban akhir.";
         }
     }
 
@@ -267,4 +270,4 @@ public class GeminiImeClient {
     }
 
     private void postError(StreamCallback cb, String msg) { mainHandler.post(() -> cb.onError(msg)); }
-                }
+}
