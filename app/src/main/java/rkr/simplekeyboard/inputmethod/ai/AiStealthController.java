@@ -38,7 +38,7 @@ public class AiStealthController {
         String currentText = ScreenReaderService.captureScreenText().trim();
         if (!currentText.isEmpty() && !currentText.equals(lastScannedScreenText)) {
             lastScannedScreenText = currentText;
-            startFastVerifiedSolve(currentText, "[Auto-Scan Aktif]");
+            startProgressiveVerifiedSolve(currentText, "[Auto-Scan Aktif]");
         }
     };
 
@@ -133,7 +133,7 @@ public class AiStealthController {
         outputView.setTextColor(Color.parseColor("#F8FAFC"));
         outputView.setBackgroundColor(Color.parseColor("#1E293B"));
         outputView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        outputView.setMaxLines(9);
+        outputView.setMaxLines(10);
         outputView.setMovementMethod(new ScrollingMovementMethod());
         int outPad = dp(ctx, 8);
         outputView.setPadding(outPad, outPad, outPad, outPad);
@@ -301,14 +301,14 @@ public class AiStealthController {
             return;
         }
         lastScannedScreenText = screenText;
-        startFastVerifiedSolve(screenText, "[Scan Teks + Gambar]");
+        startProgressiveVerifiedSolve(screenText, "[Scan & Verifikasi 8B->70B]");
     }
 
     private void manuallyReverifyAnswer() {
         if (isRequestRunning) return;
         String contextSource = !lastScannedScreenText.isEmpty() ? lastScannedScreenText : aiPromptBuffer.toString();
         if (contextSource.isEmpty()) return;
-        startFastVerifiedSolve(contextSource, "[Cek Ulang Cepat]");
+        startProgressiveVerifiedSolve(contextSource, "[Cek Ulang 8B->70B]");
     }
 
     private List<String> extractDetectedQuestionNumbers(String text) {
@@ -321,40 +321,47 @@ public class AiStealthController {
         return nums;
     }
 
-    private void startFastVerifiedSolve(String rawScreenText, String statusLabel) {
+    private void startProgressiveVerifiedSolve(String rawScreenText, String statusLabel) {
         isRequestRunning = true;
         aiOutputBuffer.setLength(0);
         if (aiPromptBuffer.length() == 0) {
             promptPreview.setHint(statusLabel);
         }
         outputView.setVisibility(View.VISIBLE);
-        outputView.setText("Memindai soal tulisan & gambar...");
+        outputView.setText("Tahap 1: AI 8B memindai -> Tahap 2: AI 70B mengaudit...");
         bottomActionRow.setVisibility(View.GONE);
 
         String trimmedScreen = rawScreenText.length() > 9500 ? rawScreenText.substring(0, 9500) : rawScreenText;
         List<String> detectedNums = extractDetectedQuestionNumbers(trimmedScreen);
         String numberLockRule = detectedNums.isEmpty()
                 ? "- WAJIB gunakan nomor soal asli yang tertulis di depan setiap soal (JANGAN ubah menjadi 1, 2, 3 jika soal dimulai dari nomor lain).\n"
-                : "- DAFTAR NOMOR SOAL YANG TERDETEKSI DI LAYAR: " + String.join(", ", detectedNums) + ". Nomor jawabanmu WAJIB memakai angka-angka persis tersebut (" + String.join("., ", detectedNums) + ".) secara berurutan!\n";
+                : "- DAFTAR NOMOR SOAL YANG TERDETEKSI: " + String.join(", ", detectedNums) + ". Wajib gunakan nomor asli tersebut!\n";
 
         String extraNote = aiPromptBuffer.length() > 0 ? ("\nKeterangan Tambahan Pengguna:\n" + aiPromptBuffer.toString() + "\n") : "";
 
-        String fastPrompt = "Jawab SEMUA soal (baik yang berupa teks biasa maupun [Gambar Soal] / [Keterangan Gambar]) di bawah ini.\n"
-                + "ATURAN MUTLAK PENOMORAN & FORMAT:\n"
-                + numberLockRule
-                + "- DILARANG mengurutkan ulang nomor menjadi 1, 2, 3 jika penanda [SOAL NOMOR X] menunjukkan angka lain.\n"
+        String formatRules = numberLockRule
                 + "- DILARANG menulis kalimat pembuka seperti 'Berikut adalah...' atau 'Jawaban:'.\n"
-                + "- Sesuaikan format jawaban dengan 6 jenis soal berikut:\n"
-                + "  1. Pilihan Ganda (PG): Nomor. Huruf. Teks jawaban (contoh: 4. C. Yaumul Hisab)\n"
-                + "  2. Pilihan Ganda Kompleks (PGK / lebih dari 1 jawaban benar): Nomor. [PGK] Sebutkan SEMUA opsi yang benar\n"
-                + "  3. Benar / Salah: Nomor. Benar atau Nomor. Salah\n"
-                + "  4. Menjodohkan: WAJIB berikan minimal 2 pasangan jawaban yang tepat (contoh: 7. [Jodohkan] 1) Premis A -> Pasangan X | 2) Premis B -> Pasangan Y)\n"
-                + "  5. Isian Singkat: Nomor. Jawaban singkat dan tepat\n"
-                + "  6. Uraian / Esai: Nomor. Jawaban uraian inti yang padat, jelas, dan lengkap\n"
-                + extraNote + "\n"
+                + "- Petakan bentuk elemen UI soal ke jenis soal & format penulisan WAJIB berikut:\n"
+                + "  1. [TIPE: BULAT / PG-BENAR-SALAH] -> Pilihan Ganda (1 jawaban) atau Benar/Salah:\n"
+                + "     Format: Nomor. Huruf. Teks jawaban (contoh: 4. C. Yaumul Hisab atau 5. Benar)\n"
+                + "  2. [TIPE: KOTAK CENTANG / PGK] -> Pilihan Ganda Kompleks:\n"
+                + "     * ANALISIS MENDALAM: Periksa setiap opsi satu per satu! Jumlah jawaban benar bisa KURANG dari 2 (hanya 1), TEPAT 2, atau LEBIH dari 2 (3 atau 4 opsi benar).\n"
+                + "     * FORMAT PENULISAN PGK WAJIB BERTINGKAT SEPERTI CONTOH INI:\n"
+                + "       1A\n"
+                + "       -D\n"
+                + "       (atau jika tanpa huruf opsi: 2C lalu baris bawahnya -AUDITORI, masing-masing opsi tambahan diawali tanda minus '-' di baris baru tanpa spasi setelah minus!)\n"
+                + "  3. [TIPE: PARAGRAF / ISIAN-URAIAN] -> Isian panjang atau Uraian/Esai:\n"
+                + "     Format: Nomor. Jawaban uraian inti yang padat, jelas, dan akurat\n"
+                + "  4. [TIPE: JAWABAN SINGKAT / ISIAN] -> Isian singkat:\n"
+                + "     Format: Nomor. Jawaban singkat dan tepat\n"
+                + "  5. Soal Menjodohkan -> WAJIB berikan minimal 2 pasangan jawaban yang tepat (contoh: 7. 1) Premis A -> Pasangan X | 2) Premis B -> Pasangan Y)\n";
+
+        String fullPrompt = "Kerjakan SEMUA soal (tulisan maupun gambar) di bawah ini dengan ketelitian 100%.\n"
+                + "Pertama tulis analisis tiap soal (khusus PGK uji semua opsi apakah benar <2, =2, atau >2) di dalam <analisis>...</analisis>, lalu tulis JAWABAN FINAL setelah </analisis>.\n\n"
+                + "ATURAN FORMAT:\n" + formatRules + extraNote + "\n"
                 + "Data Soal Layar:\n" + trimmedScreen;
 
-        geminiClient.streamAction(fastPrompt, "", "ask", new GeminiImeClient.StreamCallback() {
+        geminiClient.solveWithProgressiveVerification(fullPrompt, formatRules, new GeminiImeClient.StreamCallback() {
             @Override public void onToken(String chunk) {}
             @Override public void onComplete(String fullText) {
                 isRequestRunning = false;
@@ -382,22 +389,29 @@ public class AiStealthController {
             return answerText;
         }
         String[] lines = answerText.split("\\r?\\n");
-        List<Integer> answerLineIndices = new ArrayList<>();
-        Pattern lineStartNum = Pattern.compile("^(\\d{1,3})\\s*[.):\\-]\\s*(.*)$");
+        List<Integer> primaryAnswerLines = new ArrayList<>();
+        // Cocokkan baris utama soal seperti "1. C..." atau "1A" (abaikan sub-baris PGK yang diawali "-")
+        Pattern primaryLinePattern = Pattern.compile("^(\\d{1,3})(?:\\s*[.):\\-]\\s*(.*)|([A-Za-z].*))$");
 
         for (int i = 0; i < lines.length; i++) {
-            if (lineStartNum.matcher(lines[i].trim()).matches()) {
-                answerLineIndices.add(i);
+            String trimmed = lines[i].trim();
+            if (trimmed.startsWith("-")) continue;
+            if (primaryLinePattern.matcher(trimmed).matches()) {
+                primaryAnswerLines.add(i);
             }
         }
 
-        if (answerLineIndices.size() == expectedNums.size()) {
-            for (int k = 0; k < answerLineIndices.size(); k++) {
-                int lineIdx = answerLineIndices.get(k);
-                Matcher m = lineStartNum.matcher(lines[lineIdx].trim());
+        if (primaryAnswerLines.size() == expectedNums.size()) {
+            for (int k = 0; k < primaryAnswerLines.size(); k++) {
+                int lineIdx = primaryAnswerLines.get(k);
+                String trimmed = lines[lineIdx].trim();
+                Matcher m = primaryLinePattern.matcher(trimmed);
                 if (m.matches()) {
-                    String body = m.group(2);
-                    lines[lineIdx] = expectedNums.get(k) + ". " + body;
+                    if (m.group(2) != null) {
+                        lines[lineIdx] = expectedNums.get(k) + ". " + m.group(2);
+                    } else if (m.group(3) != null) {
+                        lines[lineIdx] = expectedNums.get(k) + m.group(3);
+                    }
                 }
             }
             StringBuilder rebuilt = new StringBuilder();
@@ -410,15 +424,18 @@ public class AiStealthController {
         return answerText;
     }
 
-    private String cleanAiAnswer(String rawResponse) {
+        private String cleanAiAnswer(String rawResponse) {
         if (rawResponse == null) return "";
-        String cleaned = rawResponse.replaceAll("(?s)<think>.*?</think>", "").trim();
+        String cleaned = rawResponse
+                .replaceAll("(?s)<think>.*?</think>", "")
+                .replaceAll("(?s)<analisis>.*?</analisis>", "")
+                .trim();
         StringBuilder sb = new StringBuilder();
         for (String line : cleaned.split("\\r?\\n")) {
             String t = line.trim();
             if (t.isEmpty()) continue;
             String lower = t.toLowerCase();
-            if (lower.startsWith("berikut ") || lower.startsWith("jawaban yang benar") || lower.startsWith("tentu")) {
+            if (lower.startsWith("berikut ") || lower.startsWith("jawaban yang benar") || lower.startsWith("tentu") || lower.startsWith("jawaban final")) {
                 continue;
             }
             if (sb.length() > 0) sb.append("\n");
@@ -427,11 +444,11 @@ public class AiStealthController {
         return sb.length() > 0 ? sb.toString() : cleaned;
     }
 
-        private void runNormalAction(String action) {
+    private void runNormalAction(String action) {
         String editorText = readHostEditorText();
         String combinedPrompt = aiPromptBuffer.toString().trim();
         if ("ask".equals(action) && !lastScannedScreenText.isEmpty() && !combinedPrompt.isEmpty()) {
-            startFastVerifiedSolve(lastScannedScreenText, "[Gabungan Layar + Ketikan]");
+            startProgressiveVerifiedSolve(lastScannedScreenText, "[Gabungan Layar + Ketikan]");
             return;
         }
         aiOutputBuffer.setLength(0);
