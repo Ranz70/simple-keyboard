@@ -67,11 +67,23 @@ public class ScreenReaderService extends AccessibilityService {
         List<String> lines = new ArrayList<>();
 
         DisplayMetrics dm = instance.getResources().getDisplayMetrics();
-        int defaultTopY = (int) (75 * dm.density);
+        int defaultTopY = (int) (72 * dm.density);
+        int screenBottomY = dm.heightPixels;
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             List<AccessibilityWindowInfo> windows = instance.getWindows();
             if (windows != null) {
+                for (AccessibilityWindowInfo win : windows) {
+                    if (win == null) continue;
+                    int type = win.getType();
+                    if (type == AccessibilityWindowInfo.TYPE_INPUT_METHOD) {
+                        Rect imeBounds = new Rect();
+                        win.getBoundsInScreen(imeBounds);
+                        if (imeBounds.top > 150) {
+                            screenBottomY = Math.min(screenBottomY, imeBounds.top + (int) (40 * dm.density));
+                        }
+                    }
+                }
                 for (AccessibilityWindowInfo win : windows) {
                     if (win == null) continue;
                     int type = win.getType();
@@ -85,9 +97,8 @@ public class ScreenReaderService extends AccessibilityService {
                         if (pkg != null && !"rkr.simplekeyboard.inputmethod".equals(pkg.toString())) {
                             root.refresh();
                             int viewportTop = findScrollContainerTop(root, defaultTopY);
-                            boolean[] started = new boolean[]{false};
                             String[] lastTypeTag = new String[]{""};
-                            collectMergedTextAndUiTypes(root, viewportTop, started, lastTypeTag, lines);
+                            collectVisibleNodes(root, viewportTop, screenBottomY, lastTypeTag, lines);
                         }
                     }
                 }
@@ -101,9 +112,8 @@ public class ScreenReaderService extends AccessibilityService {
                 if (pkg == null || !"rkr.simplekeyboard.inputmethod".equals(pkg.toString())) {
                     activeRoot.refresh();
                     int viewportTop = findScrollContainerTop(activeRoot, defaultTopY);
-                    boolean[] started = new boolean[]{false};
                     String[] lastTypeTag = new String[]{""};
-                    collectMergedTextAndUiTypes(activeRoot, viewportTop, started, lastTypeTag, lines);
+                    collectVisibleNodes(activeRoot, viewportTop, screenBottomY, lastTypeTag, lines);
                 }
             }
         }
@@ -160,10 +170,10 @@ public class ScreenReaderService extends AccessibilityService {
         return "";
     }
 
-    private static void collectMergedTextAndUiTypes(
+    private static void collectVisibleNodes(
             AccessibilityNodeInfo node,
             int viewportTop,
-            boolean[] started,
+            int viewportBottom,
             String[] lastTypeTag,
             List<String> out
     ) {
@@ -172,24 +182,20 @@ public class ScreenReaderService extends AccessibilityService {
         Rect bounds = new Rect();
         node.getBoundsInScreen(bounds);
 
+        boolean isInVisibleArea = bounds.height() > 0
+                && bounds.bottom > viewportTop
+                && bounds.top < viewportBottom;
+
         String cls = node.getClassName() != null ? node.getClassName().toString().toLowerCase() : "";
         boolean isImg = cls.contains("image") || cls.contains("svg") || cls.contains("canvas");
         String uiTypeTag = detectElementTypeTag(node, cls);
 
-        String textStr = node.getText() != null ? node.getText().toString().trim() : "";
-        String descStr = node.getContentDescription() != null ? node.getContentDescription().toString().trim() : "";
-        String tooltipStr = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && node.getTooltipText() != null)
-                ? node.getTooltipText().toString().trim() : "";
+        if (isInVisibleArea) {
+            String textStr = node.getText() != null ? node.getText().toString().trim() : "";
+            String descStr = node.getContentDescription() != null ? node.getContentDescription().toString().trim() : "";
+            String tooltipStr = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && node.getTooltipText() != null)
+                    ? node.getTooltipText().toString().trim() : "";
 
-        if (!started[0]) {
-            if (bounds.bottom > viewportTop && bounds.height() > 0) {
-                if (!textStr.isEmpty() || !descStr.isEmpty() || !tooltipStr.isEmpty() || isImg || !uiTypeTag.isEmpty()) {
-                    started[0] = true;
-                }
-            }
-        }
-
-        if (started[0]) {
             if (!uiTypeTag.isEmpty() && !uiTypeTag.equals(lastTypeTag[0])) {
                 lastTypeTag[0] = uiTypeTag;
                 out.add(uiTypeTag);
@@ -209,7 +215,7 @@ public class ScreenReaderService extends AccessibilityService {
         for (int i = 0; i < count; i++) {
             AccessibilityNodeInfo child = node.getChild(i);
             if (child != null) {
-                collectMergedTextAndUiTypes(child, viewportTop, started, lastTypeTag, out);
+                collectVisibleNodes(child, viewportTop, viewportBottom, lastTypeTag, out);
             }
         }
     }
@@ -234,93 +240,5 @@ public class ScreenReaderService extends AccessibilityService {
                 || lower.equals("kirim")
                 || lower.equals("kosongkan formulir")
                 || lower.equals("jawaban anda");
-    }
-
-    public static boolean performAutoAnswer(String aiAnswer) {
-        if (instance == null || aiAnswer == null) return false;
-        String cleanTarget = aiAnswer.trim();
-        if (cleanTarget.isEmpty()) return false;
-
-        AccessibilityNodeInfo root = getTargetAppRoot();
-        if (root == null) return false;
-        root.refresh();
-
-        AccessibilityNodeInfo matchNode = findMatchingClickableNode(root, cleanTarget.toLowerCase());
-        if (matchNode != null) {
-            return clickNodeOrParent(matchNode);
-        }
-
-        AccessibilityNodeInfo editNode = findEditableNode(root);
-        if (editNode != null) {
-            Bundle args = new Bundle();
-            args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, cleanTarget);
-            return editNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
-        }
-
-        return false;
-    }
-
-    private static AccessibilityNodeInfo getTargetAppRoot() {
-        if (instance == null) return null;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            List<AccessibilityWindowInfo> windows = instance.getWindows();
-            if (windows != null) {
-                for (AccessibilityWindowInfo win : windows) {
-                    if (win != null && win.getType() == AccessibilityWindowInfo.TYPE_APPLICATION) {
-                        AccessibilityNodeInfo root = win.getRoot();
-                        if (root != null) return root;
-                    }
-                }
-            }
-        }
-        return instance.getRootInActiveWindow();
-    }
-
-    private static AccessibilityNodeInfo findMatchingClickableNode(AccessibilityNodeInfo node, String targetLower) {
-        if (node == null) return null;
-
-        CharSequence text = node.getText();
-        CharSequence desc = node.getContentDescription();
-        String nodeStr = text != null ? text.toString().trim().toLowerCase()
-                : (desc != null ? desc.toString().trim().toLowerCase() : "");
-
-        if (!nodeStr.isEmpty()) {
-            boolean isExact = nodeStr.equals(targetLower);
-            boolean isOptionMatch = targetLower.length() >= 2 && nodeStr.contains(targetLower) && nodeStr.length() < 200;
-            if (isExact || isOptionMatch) {
-                return node;
-            }
-        }
-
-        int count = node.getChildCount();
-        for (int i = 0; i < count; i++) {
-            AccessibilityNodeInfo found = findMatchingClickableNode(node.getChild(i), targetLower);
-            if (found != null) return found;
-        }
-        return null;
-    }
-
-    private static boolean clickNodeOrParent(AccessibilityNodeInfo node) {
-        AccessibilityNodeInfo current = node;
-        int depth = 0;
-        while (current != null && depth < 5) {
-            if (current.isClickable()) {
-                return current.performAction(AccessibilityNodeInfo.ACTION_CLICK);
-            }
-            current = current.getParent();
-            depth++;
-        }
-        return node.performAction(AccessibilityNodeInfo.ACTION_CLICK);
-    }
-
-    private static AccessibilityNodeInfo findEditableNode(AccessibilityNodeInfo node) {
-        if (node == null) return null;
-        if (node.isEditable()) return node;
-        int count = node.getChildCount();
-        for (int i = 0; i < count; i++) {
-            AccessibilityNodeInfo found = findEditableNode(node.getChild(i));
-            if (found != null) return found;
-        }
-        return null;
     }
 }
