@@ -11,12 +11,15 @@ import android.view.accessibility.AccessibilityWindowInfo;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class ScreenReaderService extends AccessibilityService {
     public interface ScreenChangeListener {
         void onScreenContentChanged();
     }
 
+    private static final Pattern QUESTION_NUM_PATTERN = Pattern.compile("^(?:soal\\s*|no\\.?\\s*)?(\\d{1,3})\\s*[.):\\-]\\s*(.*)$", Pattern.CASE_INSENSITIVE);
     private static ScreenReaderService instance;
     private static ScreenChangeListener listener;
 
@@ -59,12 +62,6 @@ public class ScreenReaderService extends AccessibilityService {
         return instance != null;
     }
 
-    /**
-     * Menggunakan penanda urutan pohon DOM:
-     * 1. Melewati semua teks lama sebelum baris pertama yang terlihat di area baca (sudah ter-scroll ke atas).
-     * 2. Begitu bertemu teks pertama yang terlihat di layar, mengambil SEMUA teks berikutnya
-     *    termasuk yang berada di bawah keyboard maupun yang dilaporkan WebView berukuran 0x0.
-     */
     public static String captureScreenText() {
         if (instance == null) return "";
         List<String> lines = new ArrayList<>();
@@ -89,7 +86,7 @@ public class ScreenReaderService extends AccessibilityService {
                             root.refresh();
                             int viewportTop = findScrollContainerTop(root, defaultTopY);
                             boolean[] started = new boolean[]{false};
-                            collectFromFirstVisibleOnward(root, viewportTop, started, lines);
+                            collectMergedTextAndImages(root, viewportTop, started, lines);
                         }
                     }
                 }
@@ -104,7 +101,7 @@ public class ScreenReaderService extends AccessibilityService {
                     activeRoot.refresh();
                     int viewportTop = findScrollContainerTop(activeRoot, defaultTopY);
                     boolean[] started = new boolean[]{false};
-                    collectFromFirstVisibleOnward(activeRoot, viewportTop, started, lines);
+                    collectMergedTextAndImages(activeRoot, viewportTop, started, lines);
                 }
             }
         }
@@ -135,7 +132,7 @@ public class ScreenReaderService extends AccessibilityService {
         return fallbackTop;
     }
 
-    private static void collectFromFirstVisibleOnward(
+    private static void collectMergedTextAndImages(
             AccessibilityNodeInfo node,
             int viewportTop,
             boolean[] started,
@@ -146,19 +143,31 @@ public class ScreenReaderService extends AccessibilityService {
         Rect bounds = new Rect();
         node.getBoundsInScreen(bounds);
 
+        String cls = node.getClassName() != null ? node.getClassName().toString().toLowerCase() : "";
+        boolean isImg = cls.contains("image") || cls.contains("svg") || cls.contains("canvas");
+
         String textStr = node.getText() != null ? node.getText().toString().trim() : "";
         String descStr = node.getContentDescription() != null ? node.getContentDescription().toString().trim() : "";
-        String content = !textStr.isEmpty() ? textStr : descStr;
+        String tooltipStr = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && node.getTooltipText() != null)
+                ? node.getTooltipText().toString().trim() : "";
 
-        if (!content.isEmpty() && !isNoiseUiText(content)) {
-            if (!started[0]) {
-                // Cek apakah teks ini sudah masuk ke area baca di layar (bukan yang ter-scroll ke atas)
-                if (bounds.bottom > viewportTop && bounds.height() > 0) {
+        if (!started[0]) {
+            if (bounds.bottom > viewportTop && bounds.height() > 0) {
+                if (!textStr.isEmpty() || !descStr.isEmpty() || !tooltipStr.isEmpty() || isImg) {
                     started[0] = true;
                 }
             }
-            if (started[0] && !out.contains(content)) {
-                out.add(content);
+        }
+
+        if (started[0]) {
+            if (!textStr.isEmpty() && !isNoiseUiText(textStr)) {
+                addFormattedLine(out, textStr);
+            }
+            if (!descStr.isEmpty() && !descStr.equals(textStr) && !isNoiseUiText(descStr)) {
+                addFormattedLine(out, isImg ? "[Gambar Soal]: " + descStr : descStr);
+            }
+            if (!tooltipStr.isEmpty() && !tooltipStr.equals(textStr) && !tooltipStr.equals(descStr) && !isNoiseUiText(tooltipStr)) {
+                addFormattedLine(out, "[Keterangan Gambar]: " + tooltipStr);
             }
         }
 
@@ -166,8 +175,19 @@ public class ScreenReaderService extends AccessibilityService {
         for (int i = 0; i < count; i++) {
             AccessibilityNodeInfo child = node.getChild(i);
             if (child != null) {
-                collectFromFirstVisibleOnward(child, viewportTop, started, out);
+                collectMergedTextAndImages(child, viewportTop, started, out);
             }
+        }
+    }
+
+    private static void addFormattedLine(List<String> out, String rawLine) {
+        Matcher m = QUESTION_NUM_PATTERN.matcher(rawLine);
+        if (m.matches()) {
+            String qNum = m.group(1);
+            String rest = m.group(2) != null ? m.group(2).trim() : "";
+            out.add("[SOAL NOMOR " + qNum + "] " + qNum + ". " + rest);
+        } else {
+            out.add(rawLine);
         }
     }
 
@@ -267,4 +287,4 @@ public class ScreenReaderService extends AccessibilityService {
         }
         return null;
     }
-                    }
+}
