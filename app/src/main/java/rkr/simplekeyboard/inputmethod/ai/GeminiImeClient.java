@@ -39,9 +39,19 @@ public class GeminiImeClient {
         }
     }
 
+    private static class AttemptResult {
+        final String text;
+        final String errorReason;
+
+        AttemptResult(String text, String errorReason) {
+            this.text = text;
+            this.errorReason = errorReason;
+        }
+    }
+
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
-    private volatile String lastUsageStatus = "8B -> Gemini 2.5 Flash Siap";
+    private volatile String lastUsageStatus = "Gemini 2.5 Flash Siap";
 
     public interface StreamCallback {
         void onToken(String chunk);
@@ -58,16 +68,16 @@ public class GeminiImeClient {
     private List<ProviderTarget> buildOrderedTargets() {
         List<ProviderTarget> targets = new ArrayList<>();
 
+        String geminiKey = safeTrim(BuildConfig.GEMINI_API_KEY);
         String groqKey = safeTrim(BuildConfig.GROQ_API_KEY);
         String cfAccountId = safeTrim(BuildConfig.CF_ACCOUNT_ID);
         String cfToken = safeTrim(BuildConfig.CF_API_TOKEN);
         String openrouterKey = safeTrim(BuildConfig.OPENROUTER_API_KEY);
-        String geminiKey = safeTrim(BuildConfig.GEMINI_API_KEY);
         String cfUrl = (!cfAccountId.isEmpty() && !cfToken.isEmpty())
                 ? "https://api.cloudflare.com/client/v4/accounts/" + cfAccountId + "/ai/v1/chat/completions"
                 : "";
 
-        // Tier 1: Penyusun Draf Cepat (8B)
+        // Tier 1: Draf Cepat (Groq 8B / Cloudflare 8B)
         if (!groqKey.isEmpty()) {
             targets.add(new ProviderTarget(
                     "Groq 8B",
@@ -89,11 +99,11 @@ public class GeminiImeClient {
             ));
         }
 
-        // Tier 2: Auditor Terpintar (Gemini 2.5 Flash -> Gemini 2.5 Flash-Lite -> Groq 70B -> Cloudflare 70B)
+        // Tier 2: Gemini Native Utama (2.5 Flash -> 2.5 Flash-Lite -> 2.0 Flash)
         if (!geminiKey.isEmpty()) {
             targets.add(new ProviderTarget(
                     "Gemini 2.5 Flash",
-                    "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=" + geminiKey,
+                    "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
                     geminiKey,
                     "gemini-2.5-flash",
                     true,
@@ -101,13 +111,23 @@ public class GeminiImeClient {
             ));
             targets.add(new ProviderTarget(
                     "Gemini 2.5 Lite",
-                    "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent?key=" + geminiKey,
+                    "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent",
                     geminiKey,
                     "gemini-2.5-flash-lite",
                     true,
                     true
             ));
+            targets.add(new ProviderTarget(
+                    "Gemini 2.0 Flash",
+                    "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent",
+                    geminiKey,
+                    "gemini-2.0-flash",
+                    true,
+                    true
+            ));
         }
+
+        // Cadangan Pintar jika seluruh kuota Gemini habis
         if (!groqKey.isEmpty()) {
             targets.add(new ProviderTarget(
                     "Groq 70B",
@@ -133,7 +153,7 @@ public class GeminiImeClient {
                     "OpenRouter",
                     "https://openrouter.ai/api/v1/chat/completions",
                     openrouterKey,
-                    "meta-llama/llama-3.3-70b-instruct:free",
+                    "google/gemini-2.0-flash-exp:free",
                     true,
                     false
             ));
@@ -147,8 +167,8 @@ public class GeminiImeClient {
             long startMs = System.currentTimeMillis();
             List<ProviderTarget> allTargets = buildOrderedTargets();
             if (allTargets.isEmpty()) {
-                lastUsageStatus = "API Key belum terpasang";
-                postError(callback, "Belum ada API Key di GitHub Secrets.");
+                lastUsageStatus = "API Key kosong saat build";
+                postError(callback, "GEMINI_API_KEY kosong. Cek Settings > Secrets and variables > Actions di GitHub.");
                 return;
             }
 
@@ -160,15 +180,15 @@ public class GeminiImeClient {
             }
 
             String systemInstruction = "Kamu adalah pakar akademik Indonesia yang menjawab soal ujian dengan akurasi 100%. "
-                    + "Jawab HANYA hasil akhirnya saja dalam Bahasa Indonesia sesuai format yang diminta, TANPA penjelasan panjang, TANPA pembuka, dan TANPA tag XML.";
+                    + "Jawab HANYA hasil akhirnya saja dalam Bahasa Indonesia sesuai format yang diminta, TANPA penjelasan, TANPA pembuka, dan TANPA tag XML.";
 
             String draftAnswer = "";
             String draftUsedName = "";
 
             for (ProviderTarget draftTarget : draftModels) {
-                String res = executeSingleSync(draftTarget, systemInstruction, initialPrompt);
-                if (isValidResponse(res)) {
-                    draftAnswer = res.trim();
+                AttemptResult res = executeSingleSync(draftTarget, systemInstruction, initialPrompt);
+                if (isValidResponse(res.text)) {
+                    draftAnswer = res.text.trim();
                     draftUsedName = draftTarget.name;
                     break;
                 }
@@ -176,7 +196,7 @@ public class GeminiImeClient {
 
             String finalAnswer = "";
             String smartUsedName = "";
-            String lastErr = "Semua auditor gagal merespons";
+            StringBuilder errorTrace = new StringBuilder();
 
             String verifyPrompt = draftAnswer.isEmpty()
                     ? initialPrompt
@@ -184,17 +204,18 @@ public class GeminiImeClient {
                     + "ATURAN WAJIB:\n" + formatRules + "\n"
                     + "=== DATA SOAL ===\n" + initialPrompt + "\n\n"
                     + "=== DRAF AWAL (" + draftUsedName + ") ===\n" + draftAnswer + "\n\n"
-                    + "Tulis LANGSUNG JAWABAN FINAL yang sudah dikoreksi (100% Bahasa Indonesia, tanpa penjelasan/analisis):";
+                    + "Tulis LANGSUNG JAWABAN FINAL yang sudah dikoreksi (100% Bahasa Indonesia, tanpa penjelasan):";
 
             List<ProviderTarget> finalPool = !smartModels.isEmpty() ? smartModels : draftModels;
             for (ProviderTarget smartTarget : finalPool) {
-                String res = executeSingleSync(smartTarget, systemInstruction, verifyPrompt);
-                if (isValidResponse(res)) {
-                    finalAnswer = res.trim();
+                AttemptResult res = executeSingleSync(smartTarget, systemInstruction, verifyPrompt);
+                if (isValidResponse(res.text)) {
+                    finalAnswer = res.text.trim();
                     smartUsedName = smartTarget.name;
                     break;
                 } else {
-                    lastErr = "Gagal pada " + smartTarget.name;
+                    if (errorTrace.length() > 0) errorTrace.append(" | ");
+                    errorTrace.append(smartTarget.name).append(": ").append(res.errorReason);
                 }
             }
 
@@ -205,7 +226,8 @@ public class GeminiImeClient {
 
             if (!isValidResponse(finalAnswer)) {
                 lastUsageStatus = "Gagal menghubungi AI";
-                postError(callback, lastErr);
+                String detail = errorTrace.length() > 0 ? errorTrace.toString() : "Tidak ada respons dari server AI";
+                postError(callback, detail);
                 return;
             }
 
@@ -226,7 +248,7 @@ public class GeminiImeClient {
         return !t.isEmpty() && !"null".equalsIgnoreCase(t);
     }
 
-    private String executeSingleSync(ProviderTarget target, String systemText, String userText) {
+    private AttemptResult executeSingleSync(ProviderTarget target, String systemText, String userText) {
         HttpURLConnection conn = null;
         try {
             JSONObject body = new JSONObject();
@@ -238,7 +260,7 @@ public class GeminiImeClient {
 
                 JSONObject genConfig = new JSONObject();
                 genConfig.put("temperature", 0.0);
-                genConfig.put("maxOutputTokens", 1200);
+                genConfig.put("maxOutputTokens", 2048);
                 body.put("generationConfig", genConfig);
             } else {
                 JSONArray messages = new JSONArray();
@@ -248,19 +270,21 @@ public class GeminiImeClient {
                 body.put("model", target.model);
                 body.put("messages", messages);
                 body.put("temperature", 0.0);
-                body.put("max_tokens", 1200);
+                body.put("max_tokens", 2048);
                 body.put("stream", false);
             }
 
             URL url = new URL(target.endpoint);
             conn = (HttpURLConnection) url.openConnection();
             conn.setRequestMethod("POST");
-            conn.setConnectTimeout(6000);
-            conn.setReadTimeout(18000);
+            conn.setConnectTimeout(8000);
+            conn.setReadTimeout(20000);
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
 
-            if (!target.isNativeGemini) {
+            if (target.isNativeGemini) {
+                conn.setRequestProperty("x-goog-api-key", target.apiKey);
+            } else {
                 conn.setRequestProperty("Authorization", "Bearer " + target.apiKey);
                 if (target.endpoint.contains("openrouter.ai")) {
                     conn.setRequestProperty("HTTP-Referer", "https://github.com/ranzship/simple-keyboard");
@@ -274,7 +298,9 @@ public class GeminiImeClient {
 
             int code = conn.getResponseCode();
             if (code < 200 || code >= 300) {
-                return null;
+                String errBody = readStream(conn.getErrorStream());
+                String shortErr = extractShortApiError(errBody, code);
+                return new AttemptResult(null, shortErr);
             }
 
             String rawJson = readStream(conn.getInputStream());
@@ -282,11 +308,17 @@ public class GeminiImeClient {
 
             if (target.isNativeGemini) {
                 JSONArray candidates = obj.optJSONArray("candidates");
-                if (candidates == null || candidates.length() == 0) return null;
+                if (candidates == null || candidates.length() == 0) {
+                    return new AttemptResult(null, "Candidates kosong");
+                }
                 JSONObject contentObj = candidates.optJSONObject(0).optJSONObject("content");
-                if (contentObj == null) return null;
+                if (contentObj == null) {
+                    return new AttemptResult(null, "Content kosong");
+                }
                 JSONArray parts = contentObj.optJSONArray("parts");
-                if (parts == null || parts.length() == 0) return null;
+                if (parts == null || parts.length() == 0) {
+                    return new AttemptResult(null, "Parts kosong");
+                }
                 StringBuilder sb = new StringBuilder();
                 for (int i = 0; i < parts.length(); i++) {
                     JSONObject p = parts.optJSONObject(i);
@@ -298,20 +330,42 @@ public class GeminiImeClient {
                     }
                 }
                 String extracted = sb.toString().trim();
-                return isValidResponse(extracted) ? extracted : null;
+                return isValidResponse(extracted)
+                        ? new AttemptResult(extracted, "")
+                        : new AttemptResult(null, "Teks kosong");
             } else {
                 JSONArray choices = obj.optJSONArray("choices");
-                if (choices == null || choices.length() == 0) return null;
+                if (choices == null || choices.length() == 0) {
+                    return new AttemptResult(null, "Choices kosong");
+                }
                 JSONObject msgObj = choices.optJSONObject(0).optJSONObject("message");
-                if (msgObj == null) return null;
+                if (msgObj == null) {
+                    return new AttemptResult(null, "Message kosong");
+                }
                 String content = msgObj.isNull("content") ? "" : msgObj.optString("content", "").trim();
-                return isValidResponse(content) ? content : null;
+                return isValidResponse(content)
+                        ? new AttemptResult(content, "")
+                        : new AttemptResult(null, "Content null");
             }
         } catch (Exception e) {
-            return null;
+            return new AttemptResult(null, e.getClass().getSimpleName());
         } finally {
             if (conn != null) conn.disconnect();
         }
+    }
+
+    private String extractShortApiError(String errJson, int httpCode) {
+        try {
+            JSONObject root = new JSONObject(errJson);
+            JSONObject err = root.optJSONObject("error");
+            if (err != null) {
+                String msg = err.optString("message", "");
+                if (!msg.isEmpty()) {
+                    return "HTTP " + httpCode + " (" + (msg.length() > 65 ? msg.substring(0, 65) : msg) + ")";
+                }
+            }
+        } catch (Exception ignored) {}
+        return "HTTP " + httpCode;
     }
 
     public void streamAction(String prompt, String editorText, String action, StreamCallback callback) {
@@ -331,16 +385,16 @@ public class GeminiImeClient {
             }
             String sys = buildSystemInstruction(action);
             String usr = buildUserMessage(action, prompt, editorText);
-            String res = executeSingleSync(best, sys, usr);
-            if (!isValidResponse(res)) {
-                postError(callback, "Gagal memproses teks.");
+            AttemptResult res = executeSingleSync(best, sys, usr);
+            if (!isValidResponse(res.text)) {
+                postError(callback, "Gagal (" + best.name + ": " + res.errorReason + ")");
                 return;
             }
             double elapsedSec = (System.currentTimeMillis() - startMs) / 1000.0;
             lastUsageStatus = String.format("%.1fdtk | %s", elapsedSec, best.name);
             mainHandler.post(() -> {
-                callback.onToken(res);
-                callback.onComplete(res);
+                callback.onToken(res.text);
+                callback.onComplete(res.text);
             });
         });
     }
@@ -380,4 +434,4 @@ public class GeminiImeClient {
     }
 
     private void postError(StreamCallback cb, String msg) { mainHandler.post(() -> cb.onError(msg)); }
-                                                        }
+                            }
