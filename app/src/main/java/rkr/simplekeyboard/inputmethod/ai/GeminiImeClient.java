@@ -51,7 +51,7 @@ public class GeminiImeClient {
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
-    private volatile String lastUsageStatus = "Gemini 2.5 Flash Siap";
+    private volatile String lastUsageStatus = "Gemini 3 Flash Siap";
 
     public interface StreamCallback {
         void onToken(String chunk);
@@ -77,7 +77,7 @@ public class GeminiImeClient {
                 ? "https://api.cloudflare.com/client/v4/accounts/" + cfAccountId + "/ai/v1/chat/completions"
                 : "";
 
-        // Tier 1: Draf Cepat (Groq 8B / Cloudflare 8B)
+        // Tier 1: Draf Cepat (Groq / Cloudflare)
         if (!groqKey.isEmpty()) {
             targets.add(new ProviderTarget(
                     "Groq 8B",
@@ -99,41 +99,41 @@ public class GeminiImeClient {
             ));
         }
 
-        // Tier 2: Gemini Native Utama (2.5 Flash -> 2.5 Flash-Lite -> 2.0 Flash)
+        // Tier 2: Gemini Native Aktif (Gemini 3 Flash -> Gemini 3.1 Flash-Lite)
         if (!geminiKey.isEmpty()) {
             targets.add(new ProviderTarget(
-                    "Gemini 2.5 Flash",
-                    "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+                    "Gemini 3 Flash",
+                    "https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent",
                     geminiKey,
-                    "gemini-2.5-flash",
+                    "gemini-3-flash-preview",
                     true,
                     true
             ));
             targets.add(new ProviderTarget(
-                    "Gemini 2.5 Lite",
-                    "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent",
+                    "Gemini 3.1 Lite",
+                    "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite-preview:generateContent",
                     geminiKey,
-                    "gemini-2.5-flash-lite",
-                    true,
-                    true
-            ));
-            targets.add(new ProviderTarget(
-                    "Gemini 2.0 Flash",
-                    "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent",
-                    geminiKey,
-                    "gemini-2.0-flash",
+                    "gemini-3.1-flash-lite-preview",
                     true,
                     true
             ));
         }
 
-        // Cadangan Pintar jika seluruh kuota Gemini habis
+        // Cadangan Pintar (Groq -> Cloudflare -> OpenRouter)
         if (!groqKey.isEmpty()) {
             targets.add(new ProviderTarget(
-                    "Groq 70B",
+                    "Groq GPT-120B",
                     "https://api.groq.com/openai/v1/chat/completions",
                     groqKey,
-                    "llama-3.3-70b-versatile",
+                    "openai/gpt-oss-120b",
+                    true,
+                    false
+            ));
+            targets.add(new ProviderTarget(
+                    "Groq Llama-4",
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    groqKey,
+                    "meta-llama/llama-4-scout-17b-16e-instruct",
                     true,
                     false
             ));
@@ -153,7 +153,7 @@ public class GeminiImeClient {
                     "OpenRouter",
                     "https://openrouter.ai/api/v1/chat/completions",
                     openrouterKey,
-                    "google/gemini-2.0-flash-exp:free",
+                    "openrouter/free",
                     true,
                     false
             ));
@@ -434,4 +434,4 @@ public class GeminiImeClient {
     }
 
     private void postError(StreamCallback cb, String msg) { mainHandler.post(() -> cb.onError(msg)); }
-                            }
+            }
