@@ -86,7 +86,8 @@ public class ScreenReaderService extends AccessibilityService {
                             root.refresh();
                             int viewportTop = findScrollContainerTop(root, defaultTopY);
                             boolean[] started = new boolean[]{false};
-                            collectMergedTextAndImages(root, viewportTop, started, lines);
+                            String[] lastTypeTag = new String[]{""};
+                            collectMergedTextAndUiTypes(root, viewportTop, started, lastTypeTag, lines);
                         }
                     }
                 }
@@ -101,7 +102,8 @@ public class ScreenReaderService extends AccessibilityService {
                     activeRoot.refresh();
                     int viewportTop = findScrollContainerTop(activeRoot, defaultTopY);
                     boolean[] started = new boolean[]{false};
-                    collectMergedTextAndImages(activeRoot, viewportTop, started, lines);
+                    String[] lastTypeTag = new String[]{""};
+                    collectMergedTextAndUiTypes(activeRoot, viewportTop, started, lastTypeTag, lines);
                 }
             }
         }
@@ -132,10 +134,40 @@ public class ScreenReaderService extends AccessibilityService {
         return fallbackTop;
     }
 
-    private static void collectMergedTextAndImages(
+    private static String detectElementTypeTag(AccessibilityNodeInfo node, String clsLower) {
+        String roleDesc = "";
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
+            Bundle extras = node.getExtras();
+            if (extras != null) {
+                CharSequence rd = extras.getCharSequence("AccessibilityNodeInfo.roleDescription");
+                if (rd != null) roleDesc = rd.toString().toLowerCase();
+            }
+        }
+
+        // 1. Kotak centang = Pilihan Ganda Kompleks (PGK)
+        if (clsLower.contains("checkbox") || roleDesc.contains("check box") || roleDesc.contains("kotak centang")) {
+            return "[TIPE: KOTAK CENTANG / PGK]";
+        }
+        // 2. Bulat = Pilihan Ganda / Benar Salah
+        if (clsLower.contains("radiobutton") || roleDesc.contains("radio button") || roleDesc.contains("tombol radio")) {
+            return "[TIPE: BULAT / PG-BENAR-SALAH]";
+        }
+        // 3 & 4. Kolom teks = Paragraf (Uraian/Isian) vs Jawaban Singkat (Isian)
+        if (node.isEditable() || clsLower.contains("edittext")) {
+            if (node.isMultiLine()) {
+                return "[TIPE: PARAGRAF / ISIAN-URAIAN]";
+            } else {
+                return "[TIPE: JAWABAN SINGKAT / ISIAN]";
+            }
+        }
+        return "";
+    }
+
+    private static void collectMergedTextAndUiTypes(
             AccessibilityNodeInfo node,
             int viewportTop,
             boolean[] started,
+            String[] lastTypeTag,
             List<String> out
     ) {
         if (node == null) return;
@@ -145,6 +177,7 @@ public class ScreenReaderService extends AccessibilityService {
 
         String cls = node.getClassName() != null ? node.getClassName().toString().toLowerCase() : "";
         boolean isImg = cls.contains("image") || cls.contains("svg") || cls.contains("canvas");
+        String uiTypeTag = detectElementTypeTag(node, cls);
 
         String textStr = node.getText() != null ? node.getText().toString().trim() : "";
         String descStr = node.getContentDescription() != null ? node.getContentDescription().toString().trim() : "";
@@ -153,21 +186,25 @@ public class ScreenReaderService extends AccessibilityService {
 
         if (!started[0]) {
             if (bounds.bottom > viewportTop && bounds.height() > 0) {
-                if (!textStr.isEmpty() || !descStr.isEmpty() || !tooltipStr.isEmpty() || isImg) {
+                if (!textStr.isEmpty() || !descStr.isEmpty() || !tooltipStr.isEmpty() || isImg || !uiTypeTag.isEmpty()) {
                     started[0] = true;
                 }
             }
         }
 
         if (started[0]) {
+            if (!uiTypeTag.isEmpty() && !uiTypeTag.equals(lastTypeTag[0])) {
+                lastTypeTag[0] = uiTypeTag;
+                out.add(uiTypeTag);
+            }
             if (!textStr.isEmpty() && !isNoiseUiText(textStr)) {
-                addFormattedLine(out, textStr);
+                addFormattedLine(out, textStr, lastTypeTag);
             }
             if (!descStr.isEmpty() && !descStr.equals(textStr) && !isNoiseUiText(descStr)) {
-                addFormattedLine(out, isImg ? "[Gambar Soal]: " + descStr : descStr);
+                addFormattedLine(out, isImg ? "[Gambar Soal]: " + descStr : descStr, lastTypeTag);
             }
             if (!tooltipStr.isEmpty() && !tooltipStr.equals(textStr) && !tooltipStr.equals(descStr) && !isNoiseUiText(tooltipStr)) {
-                addFormattedLine(out, "[Keterangan Gambar]: " + tooltipStr);
+                addFormattedLine(out, "[Keterangan Gambar]: " + tooltipStr, lastTypeTag);
             }
         }
 
@@ -175,16 +212,17 @@ public class ScreenReaderService extends AccessibilityService {
         for (int i = 0; i < count; i++) {
             AccessibilityNodeInfo child = node.getChild(i);
             if (child != null) {
-                collectMergedTextAndImages(child, viewportTop, started, out);
+                collectMergedTextAndUiTypes(child, viewportTop, started, lastTypeTag, out);
             }
         }
     }
 
-    private static void addFormattedLine(List<String> out, String rawLine) {
+    private static void addFormattedLine(List<String> out, String rawLine, String[] lastTypeTag) {
         Matcher m = QUESTION_NUM_PATTERN.matcher(rawLine);
         if (m.matches()) {
             String qNum = m.group(1);
             String rest = m.group(2) != null ? m.group(2).trim() : "";
+            lastTypeTag[0] = ""; // Reset penanda tipe untuk soal baru
             out.add("[SOAL NOMOR " + qNum + "] " + qNum + ". " + rest);
         } else {
             out.add(rawLine);
@@ -197,7 +235,8 @@ public class ScreenReaderService extends AccessibilityService {
                 || lower.equals("pertanyaan ini wajib diisi")
                 || lower.equals("batalkan pilihan")
                 || lower.equals("kirim")
-                || lower.equals("kosongkan formulir");
+                || lower.equals("kosongkan formulir")
+                || lower.equals("jawaban anda");
     }
 
     public static boolean performAutoAnswer(String aiAnswer) {
@@ -287,4 +326,5 @@ public class ScreenReaderService extends AccessibilityService {
         }
         return null;
     }
-}
+            }
+                
