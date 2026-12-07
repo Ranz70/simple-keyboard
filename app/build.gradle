@@ -1,28 +1,28 @@
-apply plugin: 'com.android.application'
+plugins {
+    id 'com.android.application'
+}
 
 android {
+    namespace 'rkr.simplekeyboard.inputmethod'
+    compileSdk 34
+
     buildFeatures {
         buildConfig true
     }
 
     defaultConfig {
         applicationId "rkr.simplekeyboard.inputmethod"
-        compileSdk 37
-        minSdkVersion 24
-        targetSdkVersion 37
+        minSdk 24
+        targetSdk 34
         versionCode 149
         versionName "6.8"
-
-        def groqApiKey = System.getenv("GROQ_API_KEY") ?: ""
-        def openrouterApiKey = System.getenv("OPENROUTER_API_KEY") ?: ""
-        def cfAccountId = System.getenv("CF_ACCOUNT_ID") ?: ""
-        def cfApiToken = System.getenv("CF_API_TOKEN") ?: ""
 
         buildConfigField "String", "GROQ_API_KEY", "\"${System.getenv('GROQ_API_KEY') ?: ''}\""
         buildConfigField "String", "GEMINI_API_KEY", "\"${System.getenv('GEMINI_API_KEY') ?: ''}\""
         buildConfigField "String", "CF_ACCOUNT_ID", "\"${System.getenv('CF_ACCOUNT_ID') ?: ''}\""
         buildConfigField "String", "CF_API_TOKEN", "\"${System.getenv('CF_API_TOKEN') ?: ''}\""
         buildConfigField "String", "OPENROUTER_API_KEY", "\"${System.getenv('OPENROUTER_API_KEY') ?: ''}\""
+    }
 
     buildTypes {
         release {
@@ -30,11 +30,10 @@ android {
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
     }
-    namespace 'rkr.simplekeyboard.inputmethod'
 
     dependenciesInfo {
-        includeInApk = false
-        includeInBundle = false
+        includeInApk false
+        includeInBundle false
     }
 }
 
