@@ -144,15 +144,12 @@ public class ScreenReaderService extends AccessibilityService {
             }
         }
 
-        // 1. Kotak centang = Pilihan Ganda Kompleks (PGK)
         if (clsLower.contains("checkbox") || roleDesc.contains("check box") || roleDesc.contains("kotak centang")) {
             return "[TIPE: KOTAK CENTANG / PGK]";
         }
-        // 2. Bulat = Pilihan Ganda / Benar Salah
         if (clsLower.contains("radiobutton") || roleDesc.contains("radio button") || roleDesc.contains("tombol radio")) {
             return "[TIPE: BULAT / PG-BENAR-SALAH]";
         }
-        // 3 & 4. Kolom teks = Paragraf (Uraian/Isian) vs Jawaban Singkat (Isian)
         if (node.isEditable() || clsLower.contains("edittext")) {
             if (node.isMultiLine()) {
                 return "[TIPE: PARAGRAF / ISIAN-URAIAN]";
@@ -222,7 +219,7 @@ public class ScreenReaderService extends AccessibilityService {
         if (m.matches()) {
             String qNum = m.group(1);
             String rest = m.group(2) != null ? m.group(2).trim() : "";
-            lastTypeTag[0] = ""; // Reset penanda tipe untuk soal baru
+            lastTypeTag[0] = "";
             out.add("[SOAL NOMOR " + qNum + "] " + qNum + ". " + rest);
         } else {
             out.add(rawLine);
@@ -326,5 +323,4 @@ public class ScreenReaderService extends AccessibilityService {
         }
         return null;
     }
-            }
-                
+}
