@@ -84,6 +84,51 @@ public class GeminiImeClient {
         return lastUsageStatus;
     }
 
+    public static String cleanReadableOutput(String raw) {
+        if (raw == null) return "";
+        String s = raw
+                .replaceAll("(?s)<think>.*?</think>", "")
+                .replaceAll("(?s)<analisis>.*?</analisis>", "")
+                .replaceAll("(?i)</?(think|analisis)>", "")
+                .replaceAll("(?m)^\\s*```[a-zA-Z0-9_-]*\\s*$", "")
+                .replace("$$", "")
+                .replace("$", "")
+                .replaceAll("\\\\left|\\\\right", "")
+                .replaceAll("\\\\(?:text|mathrm|mathbf|operatorname)\\{([^}]*)\\}", "$1")
+                .replaceAll("\\\\frac\\{([A-Za-z0-9]+)\\}\\{([A-Za-z0-9]+)\\}", "$1/$2")
+                .replaceAll("\\\\frac\\{([^{}]+)\\}\\{([^{}]+)\\}", "($1)/($2)")
+                .replaceAll("\\\\sqrt\\{([^{}]+)\\}", "√($1)")
+                .replace("\\times", "×")
+                .replace("\\div", "÷")
+                .replace("\\cdot", "·")
+                .replace("\\pm", "±")
+                .replace("\\leq", "≤")
+                .replace("\\le", "≤")
+                .replace("\\geq", "≥")
+                .replace("\\ge", "≥")
+                .replace("\\neq", "≠")
+                .replace("\\ne", "≠")
+                .replace("\\approx", "≈")
+                .replace("\\pi", "π")
+                .replace("^\\circ", "°")
+                .replace("\\circ", "°")
+                .replace("\\Rightarrow", "=>")
+                .replace("\\rightarrow", "->")
+                .replace("\\to", "->")
+                .replace("\\,", " ")
+                .replace("\\;", " ")
+                .replace("\\quad", " ")
+                .replaceAll("(?m)^\\s*#{1,6}\\s*", "")
+                .replaceAll("(?m)^\\s*[-*_]{3,}\\s*$", "")
+                .replaceAll("(?m)^\\s*\\*\\s+", "• ")
+                .replace("**", "")
+                .replace("__", "")
+                .replace("`", "")
+                .replaceAll("\\n{3,}", "\n\n")
+                .trim();
+        return s;
+    }
+
     private List<ProviderTarget> buildOrderedTargets() {
         List<ProviderTarget> targets = new ArrayList<>();
 
@@ -96,7 +141,7 @@ public class GeminiImeClient {
                 ? "https://api.cloudflare.com/client/v4/accounts/" + cfAccountId + "/ai/v1/chat/completions"
                 : "";
 
-        // Tier 1: Draf Cepat (Groq / Cloudflare)
+        // Tier 1: Draf Cepat (Groq 8B -> Cloudflare 8B)
         if (!groqKey.isEmpty()) {
             targets.add(new ProviderTarget(
                     "Groq 8B",
@@ -118,7 +163,7 @@ public class GeminiImeClient {
             ));
         }
 
-        // Tier 2: Gemini Native Aktif (Gemini 3 Flash -> Gemini 3.1 Flash-Lite)
+        // Tier 2: Gemini Native (Gemini 3 Flash -> Gemini 3.1 Flash-Lite)
         if (!geminiKey.isEmpty()) {
             targets.add(new ProviderTarget(
                     "Gemini 3 Flash",
@@ -138,7 +183,7 @@ public class GeminiImeClient {
             ));
         }
 
-        // Cadangan Pintar (Groq -> Cloudflare -> OpenRouter)
+        // Tier 3: Cadangan Pintar Groq
         if (!groqKey.isEmpty()) {
             targets.add(new ProviderTarget(
                     "Groq GPT-120B",
@@ -157,6 +202,8 @@ public class GeminiImeClient {
                     false
             ));
         }
+
+        // Tier 4: Cadangan Pintar Cloudflare Workers AI
         if (!cfUrl.isEmpty()) {
             targets.add(new ProviderTarget(
                     "Cloudflare 70B",
@@ -166,13 +213,39 @@ public class GeminiImeClient {
                     true,
                     false
             ));
+            targets.add(new ProviderTarget(
+                    "Cloudflare 70B-v3",
+                    cfUrl,
+                    cfToken,
+                    "@cf/meta/llama-3.1-70b-instruct",
+                    true,
+                    false
+            ));
         }
+
+        // Tier 5: Cadangan OpenRouter (Multi-model Free Fallback)
         if (!openrouterKey.isEmpty()) {
             targets.add(new ProviderTarget(
-                    "OpenRouter",
+                    "OpenRouter Auto",
                     "https://openrouter.ai/api/v1/chat/completions",
                     openrouterKey,
                     "openrouter/free",
+                    true,
+                    false
+            ));
+            targets.add(new ProviderTarget(
+                    "OpenRouter Llama70B",
+                    "https://openrouter.ai/api/v1/chat/completions",
+                    openrouterKey,
+                    "meta-llama/llama-3.3-70b-instruct:free",
+                    true,
+                    false
+            ));
+            targets.add(new ProviderTarget(
+                    "OpenRouter Gemma27B",
+                    "https://openrouter.ai/api/v1/chat/completions",
+                    openrouterKey,
+                    "google/gemma-3-27b-it:free",
                     true,
                     false
             ));
@@ -187,7 +260,7 @@ public class GeminiImeClient {
             List<ProviderTarget> allTargets = buildOrderedTargets();
             if (allTargets.isEmpty()) {
                 lastUsageStatus = "API Key kosong saat build";
-                postError(callback, "GEMINI_API_KEY kosong. Cek Settings > Secrets and variables > Actions di GitHub.");
+                postError(callback, "Semua API Key kosong. Cek Settings > Secrets and variables > Actions di GitHub.");
                 return;
             }
 
@@ -199,15 +272,16 @@ public class GeminiImeClient {
             }
 
             String systemInstruction = "Kamu adalah pakar akademik Indonesia yang menjawab soal ujian dengan akurasi 100%. "
-                    + "Jawab HANYA hasil akhirnya saja dalam Bahasa Indonesia sesuai format yang diminta, TANPA penjelasan, TANPA pembuka, dan TANPA tag XML.";
+                    + "Jawab HANYA hasil akhirnya saja dalam Bahasa Indonesia sesuai format yang diminta. "
+                    + "DILARANG menulis penjelasan panjang, alasan, catatan (Note), pembuka, tag XML, LaTeX ($...$, \\frac, \\times), atau Markdown (**, ##).";
 
             String draftAnswer = "";
             String draftUsedName = "";
 
             for (ProviderTarget draftTarget : draftModels) {
                 AttemptResult res = executeSingleSync(draftTarget, systemInstruction, initialPrompt, false);
-                if (isValidResponse(res.text)) {
-                    draftAnswer = res.text.trim();
+                if (isUsableExamResponse(res.text)) {
+                    draftAnswer = cleanReadableOutput(res.text);
                     draftUsedName = draftTarget.name;
                     break;
                 }
@@ -219,31 +293,33 @@ public class GeminiImeClient {
 
             String verifyPrompt = draftAnswer.isEmpty()
                     ? initialPrompt
-                    : "Periksa dan perbaiki draf jawaban berikut berdasarkan SOAL UJIAN di bawah ini.\n"
+                    : "Periksa dan verifikasi ulang draf jawaban berikut berdasarkan DATA SOAL di bawah ini.\n"
+                    + "Jika draf sudah benar, pertahankan formatnya; jika keliru, perbaiki.\n"
                     + "ATURAN WAJIB:\n" + formatRules + "\n"
                     + "=== DATA SOAL ===\n" + initialPrompt + "\n\n"
                     + "=== DRAF AWAL (" + draftUsedName + ") ===\n" + draftAnswer + "\n\n"
-                    + "Tulis LANGSUNG JAWABAN FINAL yang sudah dikoreksi (100% Bahasa Indonesia, tanpa penjelasan):";
+                    + "Tulis LANGSUNG JAWABAN FINAL saja (100% Bahasa Indonesia, tanpa penjelasan, tanpa Note, tanpa simbol LaTeX/Markdown):";
 
             List<ProviderTarget> finalPool = !smartModels.isEmpty() ? smartModels : draftModels;
             for (ProviderTarget smartTarget : finalPool) {
                 AttemptResult res = executeSingleSync(smartTarget, systemInstruction, verifyPrompt, false);
-                if (isValidResponse(res.text)) {
-                    finalAnswer = res.text.trim();
+                if (isUsableExamResponse(res.text)) {
+                    finalAnswer = cleanReadableOutput(res.text);
                     smartUsedName = smartTarget.name;
                     break;
                 } else {
                     if (errorTrace.length() > 0) errorTrace.append(" | ");
-                    errorTrace.append(smartTarget.name).append(": ").append(res.errorReason);
+                    String reason = !res.errorReason.isEmpty() ? res.errorReason : "Respons tidak valid";
+                    errorTrace.append(smartTarget.name).append(": ").append(reason);
                 }
             }
 
-            if (!isValidResponse(finalAnswer) && isValidResponse(draftAnswer)) {
+            if (!isUsableExamResponse(finalAnswer) && isUsableExamResponse(draftAnswer)) {
                 finalAnswer = draftAnswer;
                 smartUsedName = draftUsedName + " (draf)";
             }
 
-            if (!isValidResponse(finalAnswer)) {
+            if (!isUsableExamResponse(finalAnswer)) {
                 lastUsageStatus = "Gagal menghubungi AI";
                 String detail = errorTrace.length() > 0 ? errorTrace.toString() : "Tidak ada respons dari server AI";
                 postError(callback, detail);
@@ -256,7 +332,7 @@ public class GeminiImeClient {
                     : smartUsedName;
             lastUsageStatus = String.format(Locale.US, "%.1fdtk | %s", elapsedSec, chainLabel);
 
-            String outputToReturn = finalAnswer;
+            final String outputToReturn = finalAnswer;
             mainHandler.post(() -> callback.onComplete(outputToReturn));
         });
     }
@@ -289,7 +365,7 @@ public class GeminiImeClient {
                 String repoContext = fetchGitHubRepoContext(usr);
                 if (!repoContext.isEmpty()) {
                     sys = "Kamu adalah asisten kode untuk repositori GitHub " + GITHUB_OWNER + "/" + GITHUB_REPO + ". "
-                            + "Jawab singkat, akurat, dan sertakan nama file yang relevan berdasarkan isi file repo di bawah.";
+                            + "Jawab singkat, akurat, dan sertakan nama file yang relevan dalam teks biasa tanpa simbol Markdown (** atau ##).";
                     usr = "Pertanyaan user:\n" + usr + "\n\n=== ISI FILE REPO GITHUB ===\n" + repoContext;
                 }
             }
@@ -302,7 +378,6 @@ public class GeminiImeClient {
                 boolean googleSearchFlag = useWebSearch && target.isNativeGemini;
                 AttemptResult res = executeSingleSync(target, sys, usr, googleSearchFlag);
 
-                // Jika google_search gagal pada model/key tertentu, retry sekali tanpa tool
                 if (!isValidResponse(res.text) && googleSearchFlag) {
                     res = executeSingleSync(target, sys, usr, false);
                 }
@@ -326,12 +401,22 @@ public class GeminiImeClient {
             String modeTag = isRepoQuery ? "RepoSearch" : (useWebSearch && usedTarget.isNativeGemini ? "WebSearch" : usedTarget.name);
             lastUsageStatus = String.format(Locale.US, "%.1fdtk | %s (%s)", elapsedSec, usedTarget.name, modeTag);
 
-            final String finalOut = success.text;
+            final String finalOut = cleanReadableOutput(success.text);
             mainHandler.post(() -> {
                 callback.onToken(finalOut);
                 callback.onComplete(finalOut);
             });
         });
+    }
+
+    private boolean isUsableExamResponse(String s) {
+        if (!isValidResponse(s)) return false;
+        String t = s.trim();
+        String lower = t.toLowerCase(Locale.US);
+        if (lower.startsWith("(note:") || lower.startsWith("i cannot") || lower.startsWith("maaf, saya tidak dapat")) {
+            return false;
+        }
+        return true;
     }
 
     private boolean shouldSearchGitHubRepo(String text) {
@@ -417,7 +502,6 @@ public class GeminiImeClient {
             StringBuilder ctx = new StringBuilder();
             int maxFiles = Math.min(4, scored.size());
             if (maxFiles == 0) {
-                // Jika tidak ada nama file yang cocok langsung, kirim daftar file utama
                 ctx.append("Daftar file di repo:\n");
                 int limit = Math.min(40, cachedRepoTree.size());
                 for (int i = 0; i < limit; i++) {
@@ -479,6 +563,14 @@ public class GeminiImeClient {
     }
 
     private AttemptResult executeSingleSync(ProviderTarget target, String systemText, String userText, boolean enableGoogleSearch) {
+        AttemptResult res = executeHttpCall(target, systemText, userText, enableGoogleSearch, target.isNativeGemini);
+        if (target.isNativeGemini && !isValidResponse(res.text) && res.errorReason.startsWith("HTTP 400")) {
+            res = executeHttpCall(target, systemText, userText, enableGoogleSearch, false);
+        }
+        return res;
+    }
+
+    private AttemptResult executeHttpCall(ProviderTarget target, String systemText, String userText, boolean enableGoogleSearch, boolean includeThinkingLow) {
         HttpURLConnection conn = null;
         try {
             JSONObject body = new JSONObject();
@@ -490,7 +582,10 @@ public class GeminiImeClient {
 
                 JSONObject genConfig = new JSONObject();
                 genConfig.put("temperature", 0.0);
-                genConfig.put("maxOutputTokens", 2048);
+                genConfig.put("maxOutputTokens", 4096);
+                if (includeThinkingLow) {
+                    genConfig.put("thinkingConfig", new JSONObject().put("thinkingLevel", "LOW"));
+                }
                 body.put("generationConfig", genConfig);
 
                 if (enableGoogleSearch) {
@@ -522,7 +617,7 @@ public class GeminiImeClient {
             } else {
                 conn.setRequestProperty("Authorization", "Bearer " + target.apiKey);
                 if (target.endpoint.contains("openrouter.ai")) {
-                    conn.setRequestProperty("HTTP-Referer", "https://github.com/ranzship/simple-keyboard");
+                    conn.setRequestProperty("HTTP-Referer", "https://github.com/" + GITHUB_OWNER + "/" + GITHUB_REPO);
                     conn.setRequestProperty("X-Title", "Simple Keyboard AI");
                 }
             }
@@ -611,7 +706,9 @@ public class GeminiImeClient {
             case "casual": return base + " Rewrite in a casual tone. Output ONLY the casual text.";
             case "translate_en": return base + " Translate into English. Output ONLY the translation.";
             case "reply": return base + " Draft a short reply. Output ONLY the reply.";
-            default: return base + " Answer accurately and concisely in Indonesian.";
+            default: return base + " Jawab dengan singkat, jelas, dan akurat dalam Bahasa Indonesia. "
+                    + "DILARANG menggunakan format LaTeX ($...$, $$...$$, \\frac, \\times, \\sqrt, \\cdot) atau simbol Markdown (**, ##, backtick). "
+                    + "Untuk matematika, tulis langsung langkah singkat dan hasil akhirnya memakai teks biasa (+, -, ×, ÷, /, =, √, ^).";
         }
     }
 
@@ -650,4 +747,4 @@ public class GeminiImeClient {
     }
 
     private void postError(StreamCallback cb, String msg) { mainHandler.post(() -> cb.onError(msg)); }
-}
+            }
