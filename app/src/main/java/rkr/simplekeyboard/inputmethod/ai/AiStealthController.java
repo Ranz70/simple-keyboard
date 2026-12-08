@@ -514,4 +514,4 @@ public class AiStealthController {
     private int dp(Context ctx, int value) {
         return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, ctx.getResources().getDisplayMetrics());
     }
-            }
+}
