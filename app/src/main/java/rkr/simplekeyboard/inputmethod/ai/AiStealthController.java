@@ -24,7 +24,7 @@ public class AiStealthController {
     private final GeminiImeClient geminiClient;
     private final LinearLayout rootContainer, drawer, bottomActionRow;
     private final TextView promptPreview, usageStatusView, outputView;
-    private final Button copyBtn, reverifyBtn, autoToggleBtn;
+    private final Button insertBtn, copyBtn, reverifyBtn, autoToggleBtn;
     private final Handler autoHandler = new Handler(Looper.getMainLooper());
     private final StringBuilder typedTriggerBuffer = new StringBuilder();
     private final StringBuilder aiPromptBuffer = new StringBuilder();
@@ -35,7 +35,7 @@ public class AiStealthController {
 
     private final Runnable debouncedAutoScan = () -> {
         if (!isUnlocked || !autoMode || isRequestRunning || !ScreenReaderService.isConnected()) return;
-        String currentText = ScreenReaderService.captureScreenText().trim();
+        String currentText = cleanCapturedScreenText(ScreenReaderService.captureScreenText());
         if (!currentText.isEmpty() && !currentText.equals(lastScannedScreenText)) {
             lastScannedScreenText = currentText;
             startProgressiveVerifiedSolve(currentText, "[Auto-Scan Aktif]");
@@ -130,7 +130,7 @@ public class AiStealthController {
         outputView.setTextColor(Color.parseColor("#F8FAFC"));
         outputView.setBackgroundColor(Color.parseColor("#1E293B"));
         outputView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        outputView.setMaxLines(10);
+        outputView.setMaxLines(12);
         outputView.setMovementMethod(new ScrollingMovementMethod());
         int outPad = dp(ctx, 8);
         outputView.setPadding(outPad, outPad, outPad, outPad);
@@ -142,12 +142,16 @@ public class AiStealthController {
         bottomActionRow.setPadding(0, dp(ctx, 5), 0, 0);
         bottomActionRow.setVisibility(View.GONE);
 
+        insertBtn = makeSmallButton(ctx, "Insert Jawaban", "#059669");
+        insertBtn.setOnClickListener(v -> insertOutputToEditor());
+
         copyBtn = makeSmallButton(ctx, "Copy Jawaban", "#2563EB");
         copyBtn.setOnClickListener(v -> copyOutputToClipboard());
 
         reverifyBtn = makeSmallButton(ctx, "Cek Ulang", "#D97706");
         reverifyBtn.setOnClickListener(v -> manuallyReverifyAnswer());
 
+        bottomActionRow.addView(insertBtn);
         bottomActionRow.addView(copyBtn);
         bottomActionRow.addView(reverifyBtn);
         drawer.addView(bottomActionRow);
@@ -193,7 +197,7 @@ public class AiStealthController {
         drawer.setVisibility(View.VISIBLE);
         keyboardView.setVisibility(View.VISIBLE);
         rootContainer.requestLayout();
-        if (ScreenReaderService.isConnected()) {
+        if (autoMode && ScreenReaderService.isConnected()) {
             scanScreenAndSolve(true);
         }
     }
@@ -274,6 +278,25 @@ public class AiStealthController {
         outputView.setText("Clipboard kosong.");
     }
 
+    private void insertOutputToEditor() {
+        if (aiOutputBuffer.length() == 0) return;
+        String textToInsert = aiOutputBuffer.toString();
+        InputConnection ic = ime.getCurrentInputConnection();
+        if (ic != null) {
+            ic.beginBatchEdit();
+            ic.commitText(textToInsert, 1);
+            ic.endBatchEdit();
+            insertBtn.setText("Tersisip!");
+            autoHandler.postDelayed(() -> insertBtn.setText("Insert Jawaban"), 1200);
+        } else {
+            ClipboardManager cm = (ClipboardManager) ime.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("AI Answer", textToInsert));
+            }
+            usageStatusView.setText("Kolom ketik tidak aktif · Disalin ke clipboard");
+        }
+    }
+
     private void copyOutputToClipboard() {
         if (aiOutputBuffer.length() == 0) return;
         ClipboardManager cm = (ClipboardManager) ime.getSystemService(Context.CLIPBOARD_SERVICE);
@@ -282,6 +305,21 @@ public class AiStealthController {
             copyBtn.setText("Tersalin!");
             autoHandler.postDelayed(() -> copyBtn.setText("Copy Jawaban"), 1200);
         }
+    }
+
+    private String cleanCapturedScreenText(String raw) {
+        if (raw == null) return "";
+        String[] lines = raw.split("\\r?\\n");
+        StringBuilder sb = new StringBuilder();
+        String prevLine = "";
+        for (String line : lines) {
+            String t = line.trim();
+            if (t.isEmpty() || t.equals(prevLine)) continue;
+            prevLine = t;
+            if (sb.length() > 0) sb.append('\n');
+            sb.append(t);
+        }
+        return sb.toString().trim();
     }
 
     private void scanScreenAndSolve(boolean silentIfEmpty) {
@@ -293,23 +331,23 @@ public class AiStealthController {
             return;
         }
 
-        String screenText = ScreenReaderService.captureScreenText().trim();
+        String screenText = cleanCapturedScreenText(ScreenReaderService.captureScreenText());
         if (screenText.isEmpty()) {
             if (!silentIfEmpty) {
                 outputView.setVisibility(View.VISIBLE);
-                outputView.setText("Tidak ada teks/gambar soal yang terbaca di layar.");
+                outputView.setText("Tidak ada teks/gambar soal yang terbaca di halaman ini.");
             }
             return;
         }
         lastScannedScreenText = screenText;
-        startProgressiveVerifiedSolve(screenText, "[Scan & Verifikasi 8B->Gemini]");
+        startProgressiveVerifiedSolve(screenText, "[Scan 1 Halaman Penuh]");
     }
 
     private void manuallyReverifyAnswer() {
         if (isRequestRunning) return;
         String contextSource = !lastScannedScreenText.isEmpty() ? lastScannedScreenText : aiPromptBuffer.toString();
         if (contextSource.isEmpty()) return;
-        startProgressiveVerifiedSolve(contextSource, "[Cek Ulang 8B->Gemini]");
+        startProgressiveVerifiedSolve(contextSource, "[Cek Ulang]");
     }
 
     private List<String> extractDetectedQuestionNumbers(String text) {
@@ -328,190 +366,36 @@ public class AiStealthController {
         if (aiPromptBuffer.length() == 0) {
             promptPreview.setHint(statusLabel);
         }
-        outputView.setVisibility(View.VISIBLE);
-        outputView.setText("Memindai & memverifikasi dengan Gemini 3 Flash...");
-        bottomActionRow.setVisibility(View.GONE);
 
-        String trimmedScreen = rawScreenText.length() > 12000 ? rawScreenText.substring(0, 12000) : rawScreenText;
+        String trimmedScreen = rawScreenText.length() > 19000 ? rawScreenText.substring(0, 19000) : rawScreenText;
         List<String> detectedNums = extractDetectedQuestionNumbers(trimmedScreen);
+
+        outputView.setVisibility(View.VISIBLE);
+        outputView.setText(detectedNums.isEmpty()
+                ? "Memindai 1 halaman penuh..."
+                : "Memindai " + detectedNums.size() + " soal (" + String.join(", ", detectedNums) + ")...");
+        bottomActionRow.setVisibility(View.GONE);
 
         String numberLockRule = detectedNums.isEmpty()
                 ? "- WAJIB gunakan nomor soal asli yang tertulis di depan setiap soal.\n"
-                : "- NOMOR SOAL DI LAYAR: " + String.join(", ", detectedNums) + ". Jawab HANYA nomor soal yang muncul lengkap dengan pilihannya di layar!\n";
+                : "- NOMOR SOAL DI HALAMAN INI: " + String.join(", ", detectedNums) + ". Jawab SEMUA nomor soal tersebut secara berurutan!\n";
 
         String extraNote = aiPromptBuffer.length() > 0 ? ("\nKeterangan Tambahan:\n" + aiPromptBuffer.toString() + "\n") : "";
 
         String formatRules = numberLockRule
-                + "- Baca seluruh teks cerita/wacana di atas soal dengan teliti, lalu jawab HANYA maksimal 2 soal yang tertangkap di bawah ini.\n"
-                + "- DILARANG menulis penjelasan, alasan, langkah perhitungan, tag XML, atau kalimat pembuka.\n"
-                + "- Petakan bentuk elemen UI soal ke format jawaban berikut:\n"
-                + "  1. [TIPE: BULAT / PG-BENAR-SALAH] -> Format: Nomor. Huruf. Teks jawaban (contoh: 4. C. Yaumul Hisab atau 11. Benar)\n"
-                + "  2. [TIPE: KOTAK CENTANG / PGK] -> Pilihan Ganda Kompleks (jumlah jawaban benar bisa 1, tepat 2, atau lebih dari 2):\n"
+                + "- Baca seluruh teks cerita/wacana dan semua soal dari atas sampai bawah halaman dengan teliti.\n"
+                + "- STRUKTUR OUTPUT WAJIB:\n"
+                + "  Bagian 1 (PALING ATAS): Tulis semua JAWABAN FINAL langsung sesuai format soal tanpa kalimat pembuka.\n"
+                + "  Bagian 2 (DI BAWAHNYA): Setelah seluruh jawaban selesai, buat 1 baris kosong lalu tulis judul `Penjelasan:` dan berikan penjelasan singkat per nomor dengan bahasa Indonesia yang jelas.\n"
+                + "- DILARANG menggunakan tag XML, catatan (Note), kode LaTeX ($...$, \\frac, \\times), atau simbol Markdown (**, ##, backtick).\n"
+                + "- Untuk soal matematika, tulis rumus dengan teks biasa yang rapi (x, /, +, -, =, √, ^).\n"
+                + "- Petakan setiap soal ke salah satu dari 5 format jawaban wajib berikut:\n"
+                + "  1. [PILIHAN GANDA / BENAR-SALAH] -> Format: Nomor. Huruf. Teks jawaban (contoh: 4. C. Yaumul Hisab atau 11. Benar)\n"
+                + "  2. [PILIHAN GANDA KOMPLEKS / KOTAK CENTANG] (jawaban benar bisa 1, 2, atau lebih):\n"
                 + "     FORMAT BERTINGKAT WAJIB:\n"
                 + "     1A\n"
                 + "     -D\n"
-                + "     (atau jika tanpa huruf opsi: 6. Pernyataan 1 lalu baris bawahnya -Pernyataan 3, tiap opsi tambahan diawali '-' di baris baru)\n"
-                + "  3. [TIPE: PARAGRAF / ISIAN-URAIAN] -> Format: Nomor. Jawaban uraian inti yang padat dan akurat\n"
-                + "  4. [TIPE: JAWABAN SINGKAT / ISIAN] -> Format: Nomor. Jawaban singkat tepat\n"
-                + "  5. Soal Menjodohkan -> Minimal 2 pasangan (contoh: 7. 1) Premis A -> Pasangan X | 2) Premis B -> Pasangan Y)\n";
-
-        String fullPrompt = "Jawab soal di layar berikut dalam Bahasa Indonesia dengan akurasi 100%.\n"
-                + "LANGSUNG tulis jawaban akhirnya saja sesuai aturan format di bawah ini (TANPA penjelasan):\n\n"
-                + formatRules + extraNote + "\n"
-                + "Data Soal Layar:\n" + trimmedScreen;
-
-        geminiClient.solveWithProgressiveVerification(fullPrompt, formatRules, new GeminiImeClient.StreamCallback() {
-            @Override public void onToken(String chunk) {}
-            @Override public void onComplete(String fullText) {
-                isRequestRunning = false;
-                updateUsageBanner();
-                String finalAnswer = alignAnswerNumbersWithQuestions(cleanAiAnswer(fullText), detectedNums);
-                aiOutputBuffer.setLength(0);
-                aiOutputBuffer.append(finalAnswer);
-                if (finalAnswer.isEmpty()) {
-                    outputView.setText("Gagal mendapatkan jawaban dari AI.");
-                    return;
-                }
-                outputView.setText(finalAnswer);
-                bottomActionRow.setVisibility(View.VISIBLE);
-            }
-            @Override public void onError(String msg) {
-                isRequestRunning = false;
-                updateUsageBanner();
-                outputView.setText("Error: " + msg);
-            }
-        });
-    }
-
-    private String alignAnswerNumbersWithQuestions(String answerText, List<String> expectedNums) {
-        if (answerText == null || answerText.isEmpty() || expectedNums == null || expectedNums.isEmpty()) {
-            return answerText;
-        }
-        String[] lines = answerText.split("\\r?\\n");
-        List<Integer> primaryAnswerLines = new ArrayList<>();
-        Pattern primaryLinePattern = Pattern.compile("^(\\d{1,3})(?:\\s*[.):\\-]\\s*(.*)|([A-Za-z].*))$");
-
-        for (int i = 0; i < lines.length; i++) {
-            String trimmed = lines[i].trim();
-            if (trimmed.startsWith("-")) continue;
-            if (primaryLinePattern.matcher(trimmed).matches()) {
-                primaryAnswerLines.add(i);
-            }
-        }
-
-        if (primaryAnswerLines.size() == expectedNums.size()) {
-            for (int k = 0; k < primaryAnswerLines.size(); k++) {
-                int lineIdx = primaryAnswerLines.get(k);
-                String trimmed = lines[lineIdx].trim();
-                Matcher m = primaryLinePattern.matcher(trimmed);
-                if (m.matches()) {
-                    if (m.group(2) != null) {
-                        lines[lineIdx] = expectedNums.get(k) + ". " + m.group(2);
-                    } else if (m.group(3) != null) {
-                        lines[lineIdx] = expectedNums.get(k) + m.group(3);
-                    }
-                }
-            }
-            StringBuilder rebuilt = new StringBuilder();
-            for (String l : lines) {
-                if (rebuilt.length() > 0) rebuilt.append("\n");
-                rebuilt.append(l);
-            }
-            return rebuilt.toString();
-        }
-        return answerText;
-    }
-
-    private String cleanAiAnswer(String rawResponse) {
-        if (rawResponse == null) return "";
-        String cleaned = rawResponse
-                .replaceAll("(?s)<think>.*?</think>", "")
-                .replaceAll("(?s)<analisis>.*?</analisis>", "")
-                .replaceAll("(?i)</?(think|analisis)>", "")
-                .trim();
-        StringBuilder sb = new StringBuilder();
-        for (String line : cleaned.split("\\r?\\n")) {
-            String t = line.trim();
-            if (t.isEmpty()) continue;
-            String lower = t.toLowerCase();
-            if (lower.startsWith("berikut ")
-                    || lower.startsWith("jawaban yang benar")
-                    || lower.startsWith("tentu")
-                    || lower.startsWith("jawaban final")
-                    || lower.startsWith("we need ")
-                    || lower.startsWith("(note:")
-                    || lower.startsWith("let's re-read")) {
-                continue;
-            }
-            if (sb.length() > 0) sb.append("\n");
-            sb.append(t);
-        }
-        return sb.length() > 0 ? sb.toString() : cleaned;
-    }
-
-    private void runNormalAction(String action) {
-        String editorText = readHostEditorText();
-        String combinedPrompt = aiPromptBuffer.toString().trim();
-
-        // Hanya gunakan scan layar jika prompt kosong dan tombol Send ditekan setelah Scan
-        if ("ask".equals(action) && combinedPrompt.isEmpty() && !lastScannedScreenText.isEmpty()) {
-            startProgressiveVerifiedSolve(lastScannedScreenText, "[Scan Layar]");
-            return;
-        }
-
-        aiOutputBuffer.setLength(0);
-        isRequestRunning = true;
-        outputView.setVisibility(View.VISIBLE);
-        outputView.setText("Thinking...");
-        bottomActionRow.setVisibility(View.GONE);
-        geminiClient.streamAction(combinedPrompt, editorText, action, new GeminiImeClient.StreamCallback() {
-            @Override public void onToken(String chunk) {
-                if ("Thinking...".equals(outputView.getText().toString())) outputView.setText("");
-                aiOutputBuffer.append(chunk);
-                outputView.setText(aiOutputBuffer.toString());
-            }
-            @Override public void onComplete(String fullText) {
-                isRequestRunning = false;
-                updateUsageBanner();
-                bottomActionRow.setVisibility(fullText.isEmpty() ? View.GONE : View.VISIBLE);
-            }
-            @Override public void onError(String msg) {
-                isRequestRunning = false;
-                updateUsageBanner();
-                outputView.setText("Error: " + msg);
-            }
-        });
-    }
-
-    private String readHostEditorText() {
-        InputConnection ic = ime.getCurrentInputConnection();
-        if (ic == null) return "";
-        ExtractedText et = ic.getExtractedText(new ExtractedTextRequest(), 0);
-        return et != null && et.text != null ? et.text.toString() : "";
-    }
-
-    private void addActionButton(Context ctx, LinearLayout parent, String label, String action) {
-        Button btn = makeSmallButton(ctx, label, "#1E293B");
-        btn.setOnClickListener(v -> runNormalAction(action));
-        parent.addView(btn);
-    }
-
-    private Button makeSmallButton(Context ctx, String label, String hexBg) {
-        Button b = new Button(ctx);
-        b.setText(label);
-        b.setAllCaps(false);
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        b.setTextColor(Color.WHITE);
-        b.setBackgroundColor(Color.parseColor(hexBg));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, dp(ctx, 32));
-        lp.setMarginStart(dp(ctx, 5));
-        b.setLayoutParams(lp);
-        int hp = dp(ctx, 9);
-        b.setPadding(hp, 0, hp, 0);
-        return b;
-    }
-
-    private int dp(Context ctx, int value) {
-        return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, ctx.getResources().getDisplayMetrics());
-    }
-}
+                + "     (jika tanpa huruf opsi: 6. Pernyataan 1 lalu baris bawahnya -Pernyataan 3, tiap opsi tambahan diawali '-' di baris baru)\n"
+                + "  3. [MENJODOHKAN] -> Format pasangan lengkap (contoh: 7. 1) Premis A -> Pasangan X | 2) Premis B -> Pasangan Y)\n"
+                + "  4. [ISIAN SINGKAT] -> Format: Nomor. Jawaban singkat tepat (contoh: 8. 42 atau 8. Soekarno)\n"
+                + "  5. [ESSAY
