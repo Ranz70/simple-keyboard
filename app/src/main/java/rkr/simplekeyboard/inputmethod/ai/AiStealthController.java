@@ -386,7 +386,7 @@ public class AiStealthController {
                 + "- Baca seluruh teks cerita/wacana dan semua soal dari atas sampai bawah halaman dengan teliti.\n"
                 + "- STRUKTUR OUTPUT WAJIB:\n"
                 + "  Bagian 1 (PALING ATAS): Tulis semua JAWABAN FINAL langsung sesuai format soal tanpa kalimat pembuka.\n"
-                + "  Bagian 2 (DI BAWAHNYA): Setelah seluruh jawaban selesai, buat 1 baris kosong lalu tulis judul `Penjelasan:` dan berikan penjelasan singkat per nomor dengan bahasa Indonesia yang jelas.\n"
+                + "  Bagian 2 (DI BAWAHNYA): Setelah seluruh jawaban selesai, buat 1 baris kosong lalu tulis judul Penjelasan: dan berikan penjelasan singkat per nomor dengan bahasa Indonesia yang jelas.\n"
                 + "- DILARANG menggunakan tag XML, catatan (Note), kode LaTeX ($...$, \\frac, \\times), atau simbol Markdown (**, ##, backtick).\n"
                 + "- Untuk soal matematika, tulis rumus dengan teks biasa yang rapi (x, /, +, -, =, √, ^).\n"
                 + "- Petakan setiap soal ke salah satu dari 5 format jawaban wajib berikut:\n"
@@ -398,4 +398,174 @@ public class AiStealthController {
                 + "     (jika tanpa huruf opsi: 6. Pernyataan 1 lalu baris bawahnya -Pernyataan 3, tiap opsi tambahan diawali '-' di baris baru)\n"
                 + "  3. [MENJODOHKAN] -> Format pasangan lengkap (contoh: 7. 1) Premis A -> Pasangan X | 2) Premis B -> Pasangan Y)\n"
                 + "  4. [ISIAN SINGKAT] -> Format: Nomor. Jawaban singkat tepat (contoh: 8. 42 atau 8. Soekarno)\n"
-                + "  5. [ESSAY
+                + "  5. [ESSAY / URAIAN] -> Format: Nomor. Jawaban uraian inti yang padat, jelas, dan langsung menjawab pokok soal\n";
+
+        String fullPrompt = "Jawab SEMUA soal pada halaman berikut dalam Bahasa Indonesia dengan akurasi 100%.\n"
+                + "Letakkan JAWABAN FINAL di bagian paling atas, baru setelah itu tulis Penjelasan: di bawahnya.\n\n"
+                + formatRules + extraNote + "\n"
+                + "Data Halaman Lengkap:\n" + trimmedScreen;
+
+        geminiClient.solveWithProgressiveVerification(fullPrompt, formatRules, new GeminiImeClient.StreamCallback() {
+            @Override public void onToken(String chunk) {}
+            @Override public void onComplete(String fullText) {
+                isRequestRunning = false;
+                updateUsageBanner();
+                String finalAnswer = alignAnswerNumbersWithQuestions(cleanAiAnswer(fullText), detectedNums);
+                aiOutputBuffer.setLength(0);
+                aiOutputBuffer.append(finalAnswer);
+                if (finalAnswer.isEmpty()) {
+                    outputView.setText("Gagal mendapatkan jawaban dari AI.");
+                    return;
+                }
+                outputView.setText(finalAnswer);
+                bottomActionRow.setVisibility(View.VISIBLE);
+            }
+            @Override public void onError(String msg) {
+                isRequestRunning = false;
+                updateUsageBanner();
+                outputView.setText("Error: " + msg);
+            }
+        });
+    }
+
+    private String alignAnswerNumbersWithQuestions(String answerText, List<String> expectedNums) {
+        if (answerText == null || answerText.isEmpty() || expectedNums == null || expectedNums.isEmpty()) {
+            return answerText;
+        }
+        String[] lines = answerText.split("\\r?\\n");
+        List<Integer> primaryAnswerLines = new ArrayList<>();
+        Pattern primaryLinePattern = Pattern.compile("^(\\d{1,3})(?:\\s*[.):\\-]\\s*(.*)|([A-Za-z].*))$");
+
+        for (int i = 0; i < lines.length; i++) {
+            String trimmed = lines[i].trim();
+            if (trimmed.toLowerCase().startsWith("penjelasan")) {
+                break;
+            }
+            if (trimmed.startsWith("-")) continue;
+            if (primaryLinePattern.matcher(trimmed).matches()) {
+                primaryAnswerLines.add(i);
+            }
+        }
+
+        if (primaryAnswerLines.size() == expectedNums.size()) {
+            for (int k = 0; k < primaryAnswerLines.size(); k++) {
+                int lineIdx = primaryAnswerLines.get(k);
+                String trimmed = lines[lineIdx].trim();
+                Matcher m = primaryLinePattern.matcher(trimmed);
+                if (m.matches()) {
+                    if (m.group(2) != null) {
+                        lines[lineIdx] = expectedNums.get(k) + ". " + m.group(2);
+                    } else if (m.group(3) != null) {
+                        lines[lineIdx] = expectedNums.get(k) + m.group(3);
+                    }
+                }
+            }
+            StringBuilder rebuilt = new StringBuilder();
+            for (String l : lines) {
+                if (rebuilt.length() > 0) rebuilt.append("\n");
+                rebuilt.append(l);
+            }
+            return rebuilt.toString();
+        }
+        return answerText;
+    }
+
+    private String cleanAiAnswer(String rawResponse) {
+        if (rawResponse == null) return "";
+        String cleaned = GeminiImeClient.cleanReadableOutput(rawResponse)
+                .replaceAll("(?s)<think>.*?</think>", "")
+                .replaceAll("(?s)<analisis>.*?</analisis>", "")
+                .replaceAll("(?i)</?(think|analisis)>", "")
+                .trim();
+        StringBuilder sb = new StringBuilder();
+        for (String line : cleaned.split("\\r?\\n")) {
+            String t = line.trim();
+            if (t.isEmpty()) {
+                if (sb.length() > 0 && sb.charAt(sb.length() - 1) != '\n') {
+                    sb.append('\n');
+                }
+                continue;
+            }
+            String lower = t.toLowerCase();
+            if (lower.startsWith("berikut ")
+                    || lower.startsWith("jawaban yang benar")
+                    || lower.startsWith("tentu")
+                    || lower.startsWith("jawaban final:")
+                    || lower.startsWith("we need ")
+                    || lower.startsWith("(note:")
+                    || lower.startsWith("note:")
+                    || lower.startsWith("let's ")
+                    || lower.startsWith("i will ")) {
+                continue;
+            }
+            if (sb.length() > 0) sb.append("\n");
+            sb.append(t);
+        }
+        return sb.length() > 0 ? sb.toString().trim() : cleaned;
+    }
+
+    private void runNormalAction(String action) {
+        String editorText = readHostEditorText();
+        String combinedPrompt = aiPromptBuffer.toString().trim();
+
+        if ("ask".equals(action) && combinedPrompt.isEmpty() && !lastScannedScreenText.isEmpty()) {
+            startProgressiveVerifiedSolve(lastScannedScreenText, "[Scan Layar]");
+            return;
+        }
+
+        aiOutputBuffer.setLength(0);
+        isRequestRunning = true;
+        outputView.setVisibility(View.VISIBLE);
+        outputView.setText("Thinking...");
+        bottomActionRow.setVisibility(View.GONE);
+        geminiClient.streamAction(combinedPrompt, editorText, action, new GeminiImeClient.StreamCallback() {
+            @Override public void onToken(String chunk) {
+                if ("Thinking...".equals(outputView.getText().toString())) outputView.setText("");
+                aiOutputBuffer.append(chunk);
+                outputView.setText(aiOutputBuffer.toString());
+            }
+            @Override public void onComplete(String fullText) {
+                isRequestRunning = false;
+                updateUsageBanner();
+                bottomActionRow.setVisibility(fullText.isEmpty() ? View.GONE : View.VISIBLE);
+            }
+            @Override public void onError(String msg) {
+                isRequestRunning = false;
+                updateUsageBanner();
+                outputView.setText("Error: " + msg);
+            }
+        });
+    }
+
+    private String readHostEditorText() {
+        InputConnection ic = ime.getCurrentInputConnection();
+        if (ic == null) return "";
+        ExtractedText et = ic.getExtractedText(new ExtractedTextRequest(), 0);
+        return et != null && et.text != null ? et.text.toString() : "";
+    }
+
+    private void addActionButton(Context ctx, LinearLayout parent, String label, String action) {
+        Button btn = makeSmallButton(ctx, label, "#1E293B");
+        btn.setOnClickListener(v -> runNormalAction(action));
+        parent.addView(btn);
+    }
+
+    private Button makeSmallButton(Context ctx, String label, String hexBg) {
+        Button b = new Button(ctx);
+        b.setText(label);
+        b.setAllCaps(false);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        b.setTextColor(Color.WHITE);
+        b.setBackgroundColor(Color.parseColor(hexBg));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, dp(ctx, 32));
+        lp.setMarginStart(dp(ctx, 5));
+        b.setLayoutParams(lp);
+        int hp = dp(ctx, 9);
+        b.setPadding(hp, 0, hp, 0);
+        return b;
+    }
+
+    private int dp(Context ctx, int value) {
+        return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, ctx.getResources().getDisplayMetrics());
+    }
+}
